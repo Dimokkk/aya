@@ -222,7 +222,6 @@ function buildSystem(facts, summary, memories) {
   p.push("Используй память естественно, не выдумывай того, чего в ней нет.");
   return p.join("\n\n");
 }
-
 /* ---------- UI ---------- */
 const $ = (id) => document.getElementById(id);
 const chatEl = $("chat"), micBtn = $("micBtn"), txt = $("txt");
@@ -239,32 +238,34 @@ const addUserBubble = (t) => bubble("user", t);
 const addBotBubble = (t) => bubble("bot", t);
 const addSysBubble = (t) => bubble("sys", t);
 const showTyping = () => bubble("bot typing", "…");
+
 /* ---------- главный цикл ---------- */
 let busy = false;
 async function handleUserText(text) {
-  if (busy || !text.trim()) return;
+  const cleanText = String(text || "").trim();
+  if (busy || !cleanText || cleanText === "undefined") return;
   busy = true;
-  addUserBubble(text);
+  addUserBubble(cleanText);
   const t = showTyping();
   try {
     if (!S.key) throw new Error("Нет API-ключа — открой ⚙️ Настройки и вставь ключ.");
-    const [facts, summary, memories] = await Promise.all([allFacts(), metaGet("summary"), recall(text)]);
+    const [facts, summary, memories] = await Promise.all([allFacts(), metaGet("summary"), recall(cleanText)]);
     const recent = (await getAll("messages")).slice(-12).map(m => ({ role: m.role, content: m.text }));
     const reply = await chat([
       { role: "system", content: buildSystem(facts, summary, memories) },
       ...recent,
-      { role: "user", content: text },
+      { role: "user", content: cleanText },
     ]);
     t.remove();
     addBotBubble(reply);
     speak(reply);
 
-    await addMessage("user", text);
+    await addMessage("user", cleanText);
     await addMessage("assistant", reply);
-    const doc = `Пользователь: ${text.slice(0, 600)}\nАссистент: ${reply.slice(0, 600)}`;
+    const doc = `Пользователь: ${cleanText.slice(0, 600)}\nАссистент: ${reply.slice(0, 600)}`;
     const [vec] = (await embed([doc])).map(norm);
     await put("memories", { ts: Date.now(), text: doc, vec });
-    extractFacts(text, reply).then(addFacts).catch(() => {});
+    extractFacts(cleanText, reply).then(addFacts).catch(() => {});
     maybeSummarize().catch(() => {});
   } catch (e) {
     t.remove();
@@ -274,10 +275,11 @@ async function handleUserText(text) {
   }
 }
 
-/* ---------- голосовой ввод ---------- */
+/* ---------- голосовой ввод (с защитой от undefined на Android) ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false, finalBuf = "", interimEl = null;
 function toggleMic() {
+  unlockAudio();
   if (listening) { rec.stop(); return; }
   if (!SR) { addSysBubble("⚠️ Голосовой ввод не поддерживается этим браузером — печатай текстом."); return; }
   finalBuf = "";
@@ -289,11 +291,15 @@ function toggleMic() {
     let interim = "";
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const r = e.results[i];
-      if (r.isFinal) finalBuf += r.transcript + " ";
-      else interim += r.transcript;
+      const chunk = (r && r[0] && typeof r[0].transcript === "string") ? r[0].transcript : "";
+      if (r.isFinal) finalBuf += chunk + " ";
+      else interim += chunk;
     }
-    if (interimEl) interimEl.remove();
-    interimEl = addSysBubble("🎙 " + (finalBuf + interim).trim());
+    const preview = (finalBuf + interim).trim();
+    if (preview) {
+      if (interimEl) interimEl.remove();
+      interimEl = addSysBubble("🎙 " + preview);
+    }
   };
   rec.onerror = (e) => { if (e.error !== "aborted") addSysBubble("🎙 Ошибка микрофона: " + e.error); };
   rec.onend = () => {
@@ -306,31 +312,37 @@ function toggleMic() {
   try { rec.start(); listening = true; micBtn.classList.add("on"); } catch {}
 }
 
-/* ---------- озвучка (строго женский русский голос) ---------- */
-function ensureVoices() { if ("speechSynthesis" in window) speechSynthesis.getVoices(); }
-function pickFemaleRuVoice() {
-  const ruVoices = speechSynthesis.getVoices().filter(v => /^ru/i.test(v.lang));
-  if (!ruVoices.length) return null;
-  const femaleHints = /female|woman|milena|svetlana|elena|irina|anna|ekaterina|victoria|tatyana|dariya|katya|alina|google русский|милена|светлана|елена|ирина|анна|екатерина/i;
-  const maleHints = /male|man|pavel|dmitry|maxim|yuri|aleksandr|alexander|nicolai|nikolai|ivan|павел|дмитрий|максим|юрий|александр|николай|иван/i;
-  return ruVoices.find(v => femaleHints.test(v.name))
-      || ruVoices.find(v => !maleHints.test(v.name))
-      || ruVoices[0];
+/* ---------- живая нейро-озвучка (OpenAI shimmer через ProxyAPI) ---------- */
+const player = new Audio();
+let audioUnlocked = false;
+function unlockAudio() {
+  if (audioUnlocked) return;
+  player.src = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+  player.play().then(() => { player.pause(); audioUnlocked = true; }).catch(() => {});
 }
-function speak(text) {
-  if (!S.tts || !("speechSynthesis" in window)) return;
+async function speak(text) {
+  if (!S.tts) return;
   const clean = text.replace(/[#*`_\[\]()>~]/g, "").replace(/\s+/g, " ").trim();
   if (!clean) return;
-  speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(clean);
-  u.lang = "ru-RU";
-  const v = pickFemaleRuVoice();
-  if (v) u.voice = v;
-  u.rate = 1.05;
-  speechSynthesis.speak(u);
-}
-if ("speechSynthesis" in window) {
-  speechSynthesis.onvoiceschanged = ensureVoices;
+  player.pause();
+  try {
+    const r = await fetch(S.base.replace(/\/$/, "") + "/audio/speech", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + S.key },
+      body: JSON.stringify({
+        model: "gpt-4o-mini-tts",
+        voice: "shimmer",
+        input: clean,
+        instructions: "Говори мягким, спокойным и естественным женским голосом на русском языке, тепло и дружелюбно."
+      }),
+    });
+    if (!r.ok) throw new Error("TTS " + r.status);
+    const blob = await r.blob();
+    player.src = URL.createObjectURL(blob);
+    await player.play();
+  } catch (e) {
+    addSysBubble("🔇 Ошибка озвучки: " + e.message);
+  }
 }
 
 /* ---------- память: просмотр, экспорт, сброс ---------- */
@@ -371,7 +383,7 @@ function openSettings() {
 /* ---------- запуск ---------- */
 (async () => {
   db = await openDB();
-  $("sendBtn").onclick = () => { const t = txt.value.trim(); if (!t) return; txt.value = ""; handleUserText(t); };
+  $("sendBtn").onclick = () => { unlockAudio(); const t = txt.value.trim(); if (!t) return; txt.value = ""; handleUserText(t); };
   txt.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("sendBtn").onclick(); } });
   micBtn.onclick = toggleMic;
   $("setBtn").onclick = openSettings;
@@ -381,6 +393,7 @@ function openSettings() {
   $("closeSet").onclick = () => setDlg.close();
   $("closeMem").onclick = () => memDlg.close();
   $("saveSet").onclick = () => {
+    unlockAudio();
     S.base = $("fBase").value.trim() || "https://proxyapi.ru";
     S.key = $("fKey").value.trim();
     S.model = $("fModel").value.trim() || "gpt-6.2-sol";
@@ -390,7 +403,6 @@ function openSettings() {
     setDlg.close();
     addSysBubble("Настройки сохранены ✅");
   };
-  ensureVoices();
   addSysBubble("Ая на связи. Нажми 🎤 и говори — я всё помню.");
   if (!S.key) openSettings();
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
@@ -398,4 +410,3 @@ function openSettings() {
   </script>
 </body>
 </html>
-

@@ -171,18 +171,19 @@ const WMO = {
 };
 
 async function fetchWeather(queryText) {
-  const m = queryText.match(/(?:в|во|на)\s+([А-ЯЁа-яёA-Za-z\-\s]{3,30})/i);
-  const queryCity = m ? m.at(1).trim() : (S.city || "Самара");
-  const geoR = await fetch(`https://openstreetmap.org{encodeURIComponent(queryCity)}&format=json&limit=1&accept-language=ru`);
+  const cleanQ = queryText.replace(/\b(сейчас|сегодня|завтра|утром|вечером|днем|днём|ночью)\b/gi, "");
+  const m = cleanQ.match(/(?:в|во|на)\s+([А-ЯЁа-яёA-Za-z\-]{3,25})/i);
+  let queryCity = m ? m.at(1).trim() : (S.city || "Самара");
+  if (queryCity.length > 4) queryCity = queryCity.replace(/[еиуыао]$/i, "");
+  const geoR = await fetch(`https://open-meteo.com{encodeURIComponent(queryCity)}&count=1&language=ru`);
   const geo = await geoR.json();
-  const place = geo?.at(0);
+  const place = geo.results?.at(0);
   if (!place) return null;
-  const cityName = place.display_name.split(",").at(0);
-  const wR = await fetch(`https://open-meteo.com{place.lat}&longitude=${place.lon}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,weather_code&timezone=auto&forecast_days=2`);
+  const wR = await fetch(`https://open-meteo.com{place.latitude}&longitude=${place.longitude}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,weather_code&timezone=auto&forecast_days=2`);
   const w = await wR.json();
   const c = w.current;
   const d = w.daily;
-  return `Актуальная погода (${cityName}): сейчас ${Math.round(c.temperature_2m)}°C (ощущается как ${Math.round(c.apparent_temperature)}°C), ${WMO[c.weather_code] || "без осадков"}, ветер ${Math.round(c.wind_speed_10m)} м/с. Завтра от ${Math.round(d.temperature_2m_min.at(1))}°C до ${Math.round(d.temperature_2m_max.at(1))}°C, ${WMO[d.weather_code.at(1)] || ""}.`;
+  return `Актуальная погода (${place.name}): сейчас ${Math.round(c.temperature_2m)}°C (ощущается как ${Math.round(c.apparent_temperature)}°C), ${WMO[c.weather_code] || "без осадков"}, ветер ${Math.round(c.wind_speed_10m)} м/с. Завтра от ${Math.round(d.temperature_2m_min.at(1))}°C до ${Math.round(d.temperature_2m_max.at(1))}°C, ${WMO[d.weather_code.at(1)] || ""}.`;
 }
 
 async function fetchRates() {

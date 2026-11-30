@@ -26,7 +26,10 @@
     dialog::backdrop { background: rgba(0,0,0,0.7); }
     dialog h2 { margin-bottom: 14px; font-size: 18px; }
     dialog label { display: block; margin-bottom: 10px; font-size: 13px; color: #bbb; }
-    dialog input[type="text"], dialog input[type="password"] { width: 100%; padding: 8px 10px; margin-top: 4px; background: #2c2c2c; border: 1px solid #444; border-radius: 6px; color: #fff; }
+    dialog input[type="text"], dialog input[type="password"], dialog select { width: 100%; padding: 8px 10px; margin-top: 4px; background: #2c2c2c; border: 1px solid #444; border-radius: 6px; color: #fff; font-size: 14px; }
+    .row-flex { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
+    .row-flex select { margin-top: 0; flex: 1; }
+    .btn-sm { padding: 8px 12px; border-radius: 6px; border: 1px solid #444; background: #2c2c2c; color: #fff; cursor: pointer; white-space: nowrap; }
     .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
     .dlg-actions button { padding: 8px 14px; border-radius: 6px; border: none; cursor: pointer; background: #333; color: #fff; }
     .dlg-actions button.primary { background: #2b5278; }
@@ -65,6 +68,18 @@
     <label>Фоновая модель (память и сводка):
       <input id="fBgModel" type="text" />
     </label>
+    <label>Голос озвучки (OpenAI TTS):
+      <div class="row-flex">
+        <select id="fVoice">
+          <option value="nova">Nova (мягкий, живой)</option>
+          <option value="coral">Coral (тёплый, естественный)</option>
+          <option value="sage">Sage (спокойный, бархатный)</option>
+          <option value="shimmer">Shimmer (звонкий)</option>
+          <option value="alloy">Alloy (нейтральный)</option>
+        </select>
+        <button type="button" id="testVoiceBtn" class="btn-sm">🔊 Тест</button>
+      </div>
+    </label>
     <label style="display:flex;align-items:center;gap:8px;margin-top:8px;">
       <input id="fTts" type="checkbox" /> Озвучивать ответы голосом
     </label>
@@ -83,7 +98,6 @@
       <button id="closeMem" class="primary">Закрыть</button>
     </div>
   </dialog>
-
   <script>
 "use strict";
 
@@ -93,6 +107,7 @@ let S = {
   key: "",
   model: "gpt-6.2-sol",
   bgModel: "gpt-6-luna",
+  voice: "nova",
   tts: true
 };
 const saveS = () => localStorage.setItem("aya_settings", JSON.stringify(S));
@@ -102,7 +117,11 @@ try {
   let migrated = false;
   if (!S.model || S.model === "gpt-4o-mini") { S.model = "gpt-6.2-sol"; migrated = true; }
   if (!S.bgModel) { S.bgModel = "gpt-6-luna"; migrated = true; }
-  if (S.base === "https://openai.com") { S.base = "https://proxyapi.ru"; migrated = true; }
+  if (!S.voice) { S.voice = "nova"; migrated = true; }
+  if (!S.base || S.base === "https://openai.com" || S.base === "https://proxyapi.ru") {
+    S.base = "https://proxyapi.ru";
+    migrated = true;
+  }
   if (migrated) saveS();
 } catch {}
 
@@ -206,7 +225,6 @@ async function maybeSummarize() {
   await metaSet("summary", s);
   await metaSet("summarizedUntil", cutoff);
 }
-
 /* ---------- системный промпт ---------- */
 const fmt = (ts) => new Date(ts).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
 function buildSystem(facts, summary, memories) {
@@ -222,6 +240,7 @@ function buildSystem(facts, summary, memories) {
   p.push("Используй память естественно, не выдумывай того, чего в ней нет.");
   return p.join("\n\n");
 }
+
 /* ---------- UI ---------- */
 const $ = (id) => document.getElementById(id);
 const chatEl = $("chat"), micBtn = $("micBtn"), txt = $("txt");
@@ -275,7 +294,7 @@ async function handleUserText(text) {
   }
 }
 
-/* ---------- голосовой ввод (с защитой от undefined на Android) ---------- */
+/* ---------- голосовой ввод ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false, finalBuf = "", interimEl = null;
 function toggleMic() {
@@ -312,7 +331,7 @@ function toggleMic() {
   try { rec.start(); listening = true; micBtn.classList.add("on"); } catch {}
 }
 
-/* ---------- живая нейро-озвучка (OpenAI shimmer через ProxyAPI) ---------- */
+/* ---------- живая нейро-озвучка (OpenAI TTS через ProxyAPI) ---------- */
 const player = new Audio();
 let audioUnlocked = false;
 function unlockAudio() {
@@ -320,23 +339,24 @@ function unlockAudio() {
   player.src = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
   player.play().then(() => { player.pause(); audioUnlocked = true; }).catch(() => {});
 }
-async function speak(text) {
-  if (!S.tts) return;
+async function speak(text, overrideVoice = null) {
+  if (!S.tts && !overrideVoice) return;
   const clean = text.replace(/[#*`_\[\]()>~]/g, "").replace(/\s+/g, " ").trim();
   if (!clean) return;
   player.pause();
+  const voiceToUse = overrideVoice || S.voice || "nova";
   try {
     const r = await fetch(S.base.replace(/\/$/, "") + "/audio/speech", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + S.key },
       body: JSON.stringify({
         model: "gpt-4o-mini-tts",
-        voice: "shimmer",
+        voice: voiceToUse,
         input: clean,
-        instructions: "Говори мягким, спокойным и естественным женским голосом на русском языке, тепло и дружелюбно."
+        instructions: "Говори живым, естественным, тёплым женским голосом на русском языке, с естественными интонациями и паузами, без акцента."
       }),
     });
-    if (!r.ok) throw new Error("TTS " + r.status);
+    if (!r.ok) throw new Error("TTS " + r.status + ": " + (await r.text()).slice(0, 100));
     const blob = await r.blob();
     player.src = URL.createObjectURL(blob);
     await player.play();
@@ -376,12 +396,17 @@ function openSettings() {
   $("fKey").value = S.key;
   $("fModel").value = S.model;
   $("fBgModel").value = S.bgModel || "gpt-6-luna";
+  $("fVoice").value = S.voice || "nova";
   $("fTts").checked = !!S.tts;
   setDlg.showModal();
 }
 
 /* ---------- запуск ---------- */
 (async () => {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.getRegistrations().then(regs => regs.forEach(r => r.unregister())).catch(() => {});
+  }
+
   db = await openDB();
   $("sendBtn").onclick = () => { unlockAudio(); const t = txt.value.trim(); if (!t) return; txt.value = ""; handleUserText(t); };
   txt.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("sendBtn").onclick(); } });
@@ -392,12 +417,18 @@ function openSettings() {
   $("wipeBtn").onclick = wipe;
   $("closeSet").onclick = () => setDlg.close();
   $("closeMem").onclick = () => memDlg.close();
+  $("testVoiceBtn").onclick = () => {
+    unlockAudio();
+    const v = $("fVoice").value;
+    speak("Привет, Дмитрий! Я Ая, проверяю как звучит этот голос.", v);
+  };
   $("saveSet").onclick = () => {
     unlockAudio();
     S.base = $("fBase").value.trim() || "https://proxyapi.ru";
     S.key = $("fKey").value.trim();
     S.model = $("fModel").value.trim() || "gpt-6.2-sol";
     S.bgModel = $("fBgModel").value.trim() || "gpt-6-luna";
+    S.voice = $("fVoice").value || "nova";
     S.tts = $("fTts").checked;
     saveS();
     setDlg.close();
@@ -405,7 +436,6 @@ function openSettings() {
   };
   addSysBubble("Ая на связи. Нажми 🎤 и говори — я всё помню.");
   if (!S.key) openSettings();
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 })();
   </script>
 </body>

@@ -55,7 +55,8 @@
     <h2>Настройки</h2>
     <label>Base URL (ProxyAPI):<input id="fBase" type="text" /></label>
     <label>API Key (ProxyAPI):<input id="fKey" type="password" placeholder="sk-..." /></label>
-    <label>Основная модель (ответы):<input id="fModel" type="text" /></label>
+    <label>Быстрая модель (болтовня, DeepSeek):<input id="fModelFast" type="text" placeholder="deepseek-chat" /></label>
+    <label>Умная модель (поиск, сложное, GPT):<input id="fModelSmart" type="text" placeholder="gpt-6.2-sol" /></label>
     <label>Фоновая модель (память и сводка):<input id="fBgModel" type="text" /></label>
     <label>Мой город по умолчанию (для погоды):<input id="fCity" type="text" placeholder="Самара" /></label>
     <label>ID модели TTS (из каталога ProxyAPI):<input id="fTtsModel" type="text" placeholder="elevenlabs/eleven-turbo-v2.5" /></label>
@@ -93,7 +94,8 @@
 let S = {
   base: "https://proxyapi.ru",
   key: "",
-  model: "gpt-6.2-sol",
+  modelFast: "deepseek-chat",
+  modelSmart: "gpt-6.2-sol",
   bgModel: "gpt-6-luna",
   city: "Самара",
   ttsModel: "elevenlabs/eleven-turbo-v2.5",
@@ -107,7 +109,8 @@ try {
   const saved = JSON.parse(localStorage.getItem("aya_settings") || "{}");
   Object.assign(S, saved);
   let migrated = false;
-  if (!S.model || S.model === "gpt-4o-mini") { S.model = "gpt-6.2-sol"; migrated = true; }
+  if (!S.modelFast) { S.modelFast = "deepseek-chat"; migrated = true; }
+  if (!S.modelSmart) { S.modelSmart = "gpt-6.2-sol"; migrated = true; }
   if (!S.bgModel) { S.bgModel = "gpt-6-luna"; migrated = true; }
   if (!S.city) { S.city = "Самара"; migrated = true; }
   if (typeof S.web !== "boolean") { S.web = true; migrated = true; }
@@ -143,19 +146,13 @@ async function fetchWeather(queryText) {
   const m = cleanQ.match(/(?:в|во|на)\s+([А-ЯЁа-яёA-Za-z\-]{3,25})/i);
   const queryCity = m ? m[1].trim() : (S.city || "Самара");
 
-  const geoR = await fetch(
-    `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(queryCity)}&count=1&language=ru`
-  );
+  const geoR = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(queryCity)}&count=1&language=ru`);
   if (!geoR.ok) throw new Error("geo HTTP " + geoR.status);
   const geo = await geoR.json();
   const loc = geo.results?.[0];
   if (!loc) throw new Error("город не найден: " + queryCity);
 
-  const wR = await fetch(
-    `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}` +
-    `&current=temperature_2m,apparent_temperature,wind_speed_10m,weather_code` +
-    `&daily=temperature_2m_min,temperature_2m_max&wind_speed_unit=ms&timezone=auto&forecast_days=2`
-  );
+  const wR = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}&current=temperature_2m,apparent_temperature,wind_speed_10m,weather_code&daily=temperature_2m_min,temperature_2m_max&wind_speed_unit=ms&timezone=auto&forecast_days=2`);
   if (!wR.ok) throw new Error("meteo HTTP " + wR.status);
   const w = await wR.json();
   const c = w.current;
@@ -200,19 +197,27 @@ async function api(path, body, ms = 30000) {
   } finally { clearTimeout(id); }
 }
 
-/* temperature шлём только тем моделям, которые её принимают */
-const isReasoning = (m) => /^(o[134]|gpt-6|gpt-5)/i.test(m || "");
+const isReasoning = (m) => /^(o[134]|gpt-6|gpt-5|deepseek-reasoner)/i.test(m || "");
+
+function getBestModel(text, liveData = "") {
+  const t = text.toLowerCase();
+  const isComplex = /(новост|погод|курс|счёт|кто выиграл|вышел ли|актуальн|последн|сравни|проанализируй|напиши код|объясни как)/i.test(t);
+  if (isComplex || liveData) return S.modelSmart;
+  return S.modelFast;
+}
+
 async function chat(messages, o = {}) {
-  const body = { model: S.model, messages, max_tokens: 450, ...o };
-  if (body.temperature === undefined && !isReasoning(S.model)) body.temperature = 0.5;
-  if (isReasoning(S.model) && body.temperature !== undefined) delete body.temperature;
+  const targetModel = o.model || S.modelFast;
+  const body = { model: targetModel, messages, max_tokens: 450, ...o };
+  if (body.temperature === undefined && !isReasoning(targetModel)) body.temperature = 0.5;
+  if (isReasoning(targetModel) && body.temperature !== undefined) delete body.temperature;
   const d = await api("/chat/completions", body);
   return (d.choices?.[0]?.message?.content || "").trim();
 }
 
 async function chatWeb(systemPrompt, recentMsgs, userPrompt) {
   const input = [{ role: "system", content: systemPrompt }, ...recentMsgs, { role: "user", content: userPrompt }];
-  const d = await api("/responses", { model: S.model, input, tools: [{ type: "web_search" }], max_output_tokens: 500 });
+  const d = await api("/responses", { model: S.modelSmart, input, tools: [{ type: "web_search" }], max_output_tokens: 500 });
   if (d.output_text) return d.output_text.trim();
   const msgItem = (d.output || []).find(x => x.type === "message");
   const txtPart = (msgItem?.content || []).find(c => c.type === "output_text");
@@ -246,7 +251,7 @@ const parseArr = (t) => {
 async function extractFacts(userText, reply) {
   const raw = await chat([{ role: "user", content:
     `Выдели из реплики пользователя устойчивые факты о нём (имя, работа, проекты, предпочтения, важные события, планы, близкие люди).\nРеплика: «${userText.slice(0, 800)}»\nОтвет: «${reply.slice(0, 400)}»\nВерни ТОЛЬКО JSON-массив коротких строк на русском. Если фактов нет — [].`
-  }], { model: S.bgModel || S.model, temperature: 0, max_tokens: 250 });
+  }], { model: S.bgModel || S.modelFast, temperature: 0, max_tokens: 250 });
   return parseArr(raw).map(x => String(x).trim()).filter(Boolean).slice(0, 6);
 }
 const addMessage = (role, text) => put("messages", { ts: Date.now(), role, text });
@@ -259,7 +264,7 @@ async function maybeSummarize() {
   const old = (await metaGet("summary")) || "(пока пусто)";
   const convo = dropped.map(m => (m.role === "user" ? "Пользователь: " : "Ассистент: ") + m.text.slice(0, 400)).join("\n");
   const s = await chat([{ role: "user", content: `Обнови сводку разговоров (до 200 слов, только текст).\nТекущая сводка:\n${old}\n\nНовые сообщения:\n${convo}` }],
-    { model: S.bgModel || S.model, temperature: 0.2, max_tokens: 350 });
+    { model: S.bgModel || S.modelFast, temperature: 0.2, max_tokens: 350 });
   await metaSet("summary", s); await metaSet("summarizedUntil", cutoff);
 }
 
@@ -304,13 +309,21 @@ async function handleUserText(text) {
     const sysPrompt = buildSystem(facts, summary, memories);
     const userPrompt = `[${fmt(Date.now())}] ${cleanText}${liveData}`;
     const needWeb = S.web && !liveData && /(новост|счёт|кто выиграл|вышел ли|актуальн|последн[иея]+ событ|курс|погод|в интернете|погугли|поищи)/i.test(cleanText);
+    
+    const selectedModel = needWeb ? S.modelSmart : getBestModel(cleanText, liveData);
+    
     let reply;
     if (needWeb) {
-      try { reply = await chatWeb(sysPrompt, recent, userPrompt); }
-      catch (we) { addSysBubble("🌐 Поиск: " + we.message); reply = await chat([{ role: "system", content: sysPrompt }, ...recent, { role: "user", content: userPrompt }]); }
+      try { 
+        reply = await chatWeb(sysPrompt, recent, userPrompt); 
+      } catch (we) { 
+        addSysBubble("🌐 Поиск: " + we.message); 
+        reply = await chat([{ role: "system", content: sysPrompt }, ...recent, { role: "user", content: userPrompt }], { model: S.modelSmart }); 
+      }
     } else {
-      reply = await chat([{ role: "system", content: sysPrompt }, ...recent, { role: "user", content: userPrompt }]);
+      reply = await chat([{ role: "system", content: sysPrompt }, ...recent, { role: "user", content: userPrompt }], { model: selectedModel });
     }
+    
     t.remove(); addBotBubble(reply); speak(reply);
     await addMessage("user", cleanText); await addMessage("assistant", reply);
     if (!isShort) {
@@ -386,7 +399,9 @@ async function wipe() {
 }
 function syncVoiceUi() { $("customVoiceWrap").style.display = $("fVoice").value === "custom" ? "block" : "none"; }
 function openSettings() {
-  $("fBase").value = S.base; $("fKey").value = S.key; $("fModel").value = S.model; $("fBgModel").value = S.bgModel || "gpt-6-luna";
+  $("fBase").value = S.base; $("fKey").value = S.key; 
+  $("fModelFast").value = S.modelFast; $("fModelSmart").value = S.modelSmart;
+  $("fBgModel").value = S.bgModel || "gpt-6-luna";
   $("fCity").value = S.city || "Самара"; $("fTtsModel").value = S.ttsModel || "elevenlabs/eleven-turbo-v2.5";
   $("fVoice").value = S.voice || "21m00Tcm4TlvDq8ikWAM"; $("fCustomVoice").value = S.customVoice || "";
   $("fTts").checked = !!S.tts; $("fWeb").checked = !!S.web; syncVoiceUi(); setDlg.showModal();
@@ -399,17 +414,19 @@ function openSettings() {
   $("memBtn").onclick = showMemory; $("expBtn").onclick = exportMemory; $("wipeBtn").onclick = wipe;
   $("closeSet").onclick = () => setDlg.close(); $("closeMem").onclick = () => memDlg.close();
   $("testVoiceBtn").onclick = () => { unlockAudio(); speak("Привет, Дмитрий! Я Ая, проверяю живой голос.", { ttsModel: $("fTtsModel").value.trim(), voice: $("fVoice").value, customVoice: $("fCustomVoice").value.trim() }); };
+  
   $("saveSet").onclick = () => {
     unlockAudio();
     S.base = $("fBase").value.trim() || "https://proxyapi.ru"; S.key = $("fKey").value.trim();
-    S.model = $("fModel").value.trim() || "gpt-6.2-sol"; S.bgModel = $("fBgModel").value.trim() || "gpt-6-luna";
+    S.modelFast = $("fModelFast").value.trim() || "deepseek-chat"; 
+    S.modelSmart = $("fModelSmart").value.trim() || "gpt-6.2-sol";
+    S.bgModel = $("fBgModel").value.trim() || "gpt-6-luna";
     S.city = $("fCity").value.trim() || "Самара"; S.ttsModel = $("fTtsModel").value.trim() || "elevenlabs/eleven-turbo-v2.5";
     S.voice = $("fVoice").value; S.customVoice = $("fCustomVoice").value.trim(); S.tts = $("fTts").checked; S.web = $("fWeb").checked;
     saveS(); setDlg.close(); addSysBubble("Настройки сохранены ✅");
   };
   addSysBubble("Ая на связи. Нажми 🎤 и говори — я всё помню.");
   if (!S.key) openSettings();
-})();
-  </script>
+})();  </script>
 </body>
 </html>

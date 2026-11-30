@@ -48,8 +48,8 @@
   <div id="chat"></div>
   <div class="input-bar">
     <input id="txt" type="text" placeholder="Напиши или нажми 🎤..." />
-    <button id="sendBtn" class="btn">➤</button>
     <button id="micBtn" class="btn">🎤</button>
+    <button id="sendBtn" class="btn">➤</button>
   </div>
   <dialog id="setDlg">
     <h2>Настройки</h2>
@@ -89,9 +89,7 @@
     </div>
   </dialog>
   <script>
-"use strict";
-
-/* ---------- настройки и авто-миграция ---------- */
+"use strict";/* ---------- настройки и авто-миграция ---------- */
 let S = {
   base: "https://proxyapi.ru",
   key: "",
@@ -116,7 +114,7 @@ try {
   if (!S.ttsModel || S.ttsModel === "elevenlabs/eleven-multilingual-v2") { S.ttsModel = "elevenlabs/eleven-turbo-v2.5"; migrated = true; }
   const validVoices = ["21m00Tcm4TlvDq8ikWAM", "EXAVITQu4vr4xnSDxMaL", "XB0fDUnXU5powFXDhCwa", "MF3mGyEYCl7XYWbV9V6O", "custom"];
   if (!validVoices.includes(S.voice)) { S.voice = "21m00Tcm4TlvDq8ikWAM"; migrated = true; }
-  if (!S.base || S.base === "https://openai.com" || S.base === "https://proxyapi.ru") { S.base = "https://proxyapi.ru"; migrated = true; }
+  if (!S.base || S.base === "https://openai.com") { S.base = "https://proxyapi.ru"; migrated = true; }
   if (migrated) saveS();
 } catch {}
 
@@ -139,32 +137,36 @@ const put = (n, v) => req(store(n, "readwrite").put(v));
 const getAll = (n) => req(store(n).getAll());
 const clearStore = (n) => req(store(n, "readwrite").clear());
 const metaGet = async (k) => (await req(store("meta").get(k)))?.value ?? null;
-const metaSet = (k, value) => put("meta", { key: k, value });
-
-/* ---------- бесплатные живые данные (Open-Meteo + Курсы валют, 0 ₽) ---------- */
+const metaSet = (k, value) => put("meta", { key: k, value });/* ---------- бесплатные живые данные ---------- */
 async function fetchWeather(queryText) {
   const cleanQ = queryText.replace(/\b(сейчас|сегодня|завтра|утром|вечером|днем|днём|ночью)\b/gi, "");
   const m = cleanQ.match(/(?:в|во|на)\s+([А-ЯЁа-яёA-Za-z\-]{3,25})/i);
-  const queryCity = m ? m.at(1).trim() : (S.city || "Самара");
+  const queryCity = m ? m[1].trim() : (S.city || "Самара");
 
-  const geoR = await fetch(`https://open-meteo.com{encodeURIComponent(queryCity)}&count=1&language=ru`);
+  const geoR = await fetch(
+    `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(queryCity)}&count=1&language=ru`
+  );
   if (!geoR.ok) throw new Error("geo HTTP " + geoR.status);
   const geo = await geoR.json();
-  const loc = geo.results?.at(0);
+  const loc = geo.results?.[0];
   if (!loc) throw new Error("город не найден: " + queryCity);
 
-  const wR = await fetch(`https://open-meteo.com{loc.latitude}&longitude=${loc.longitude}&current=temperature_2m,apparent_temperature,wind_speed_10m,weather_code&daily=temperature_2m_min,temperature_2m_max&wind_speed_unit=ms&timezone=auto&forecast_days=2`);
+  const wR = await fetch(
+    `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}` +
+    `&current=temperature_2m,apparent_temperature,wind_speed_10m,weather_code` +
+    `&daily=temperature_2m_min,temperature_2m_max&wind_speed_unit=ms&timezone=auto&forecast_days=2`
+  );
   if (!wR.ok) throw new Error("meteo HTTP " + wR.status);
   const w = await wR.json();
   const c = w.current;
   const codes = { 0: "ясно", 1: "преимущественно ясно", 2: "переменная облачность", 3: "пасмурно", 45: "туман", 48: "изморозь", 51: "слабая морось", 53: "морось", 61: "небольшой дождь", 63: "дождь", 65: "сильный дождь", 71: "небольшой снег", 73: "снег", 75: "сильный снег", 80: "ливень", 85: "снегопад", 95: "гроза" };
   const desc = codes[c.weather_code] || "облачно";
 
-  return `Актуальная погода (${loc.name}): сейчас ${Math.round(c.temperature_2m)}°C (ощущается как ${Math.round(c.apparent_temperature)}°C), ${desc}, ветер ${Math.round(c.wind_speed_10m)} м/с. Завтра от ${Math.round(w.daily.temperature_2m_min)}°C до ${Math.round(w.daily.temperature_2m_max)}°C.`;
+  return `Актуальная погода (${loc.name}): сейчас ${Math.round(c.temperature_2m)}°C (ощущается как ${Math.round(c.apparent_temperature)}°C), ${desc}, ветер ${Math.round(c.wind_speed_10m)} м/с. Завтра от ${Math.round(w.daily.temperature_2m_min[0])}°C до ${Math.round(w.daily.temperature_2m_max[0])}°C.`;
 }
 
 async function fetchRates() {
-  const r = await fetch("https://er-api.com");
+  const r = await fetch("https://open.er-api.com/v6/latest/USD");
   const d = await r.json();
   if (!d?.rates?.RUB) return null;
   const usd = d.rates.RUB;
@@ -174,50 +176,49 @@ async function fetchRates() {
 async function getLiveContext(text) {
   const t = text.toLowerCase();
   const tasks = [];
-  if (/(погод|температур|дожд|снег|ветер|прогноз|градус)/i.test(t)) {
-    tasks.push(fetchWeather(text).catch(() => null));
-  }
-  if (/(курс|доллар|евро|юан|валют)/i.test(t)) {
-    tasks.push(fetchRates().catch(() => null));
-  }
+  if (/(погод|температур|дожд|снег|ветер|прогноз|градус)/i.test(t)) tasks.push(fetchWeather(text).catch(() => null));
+  if (/(курс|доллар|евро|юан|валют)/i.test(t)) tasks.push(fetchRates().catch(() => null));
   if (!tasks.length) return "";
   const res = (await Promise.all(tasks)).filter(Boolean);
   return res.length ? ("\n[Свежие данные из сети:\n" + res.join("\n") + "]") : "";
 }
+
 /* ---------- API ---------- */
 const getOpenAiBase = () => S.base.replace(/\/$/, "");
-async function api(path, body) {
-  const r = await fetch(getOpenAiBase() + path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: "Bearer " + S.key },
-    body: JSON.stringify(body),
-  });
-  if (!r.ok) throw new Error(`API ${r.status}: ${(await r.text()).slice(0, 200)}`);
-  return r.json();
+async function api(path, body, ms = 30000) {
+  const ctrl = new AbortController();
+  const id = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const r = await fetch(getOpenAiBase() + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + S.key },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+    if (!r.ok) throw new Error(`API ${r.status}: ${(await r.text()).slice(0, 200)}`);
+    return r.json();
+  } finally { clearTimeout(id); }
 }
-const chat = (messages, o = {}) => api("/chat/completions", { model: S.model, messages, temperature: 0.7, max_tokens: 450, ...o })
-  .then(d => (d.choices?.at(0)?.message?.content || "").trim());
+
+/* temperature шлём только тем моделям, которые её принимают */
+const isReasoning = (m) => /^(o[134]|gpt-6|gpt-5)/i.test(m || "");
+async function chat(messages, o = {}) {
+  const body = { model: S.model, messages, max_tokens: 450, ...o };
+  if (body.temperature === undefined && !isReasoning(S.model)) body.temperature = 0.5;
+  if (isReasoning(S.model) && body.temperature !== undefined) delete body.temperature;
+  const d = await api("/chat/completions", body);
+  return (d.choices?.[0]?.message?.content || "").trim();
+}
 
 async function chatWeb(systemPrompt, recentMsgs, userPrompt) {
-  const input = [
-    { role: "system", content: systemPrompt },
-    ...recentMsgs,
-    { role: "user", content: userPrompt }
-  ];
-  const d = await api("/responses", {
-    model: S.model,
-    input,
-    tools: [{ type: "web_search" }],
-    max_output_tokens: 500
-  });
+  const input = [{ role: "system", content: systemPrompt }, ...recentMsgs, { role: "user", content: userPrompt }];
+  const d = await api("/responses", { model: S.model, input, tools: [{ type: "web_search" }], max_output_tokens: 500 });
   if (d.output_text) return d.output_text.trim();
   const msgItem = (d.output || []).find(x => x.type === "message");
   const txtPart = (msgItem?.content || []).find(c => c.type === "output_text");
   return (txtPart?.text || "").trim();
 }
-const embed = async (texts) => (await api("/embeddings", { model: "text-embedding-3-small", input: texts })).data.map(d => d.embedding);
-
-/* ---------- векторный поиск, факты и сводка ---------- */
+const embed = async (texts) => (await api("/embeddings", { model: "text-embedding-3-small", input: texts })).data.map(d => d.embedding);/* ---------- векторный поиск, факты и сводка ---------- */
 const norm = (v) => { const n = Math.hypot(...v) || 1; return v.map(x => x / n); };
 const cos = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 async function recall(query, k = 3, minSim = 0.45) {
@@ -270,14 +271,14 @@ function buildSystem(facts, summary, memories) {
     `Город пользователя по умолчанию: ${S.city || "Самара"}.`,
     "Отвечай по-русски, тепло и по делу, 1–4 коротких предложения: текст произносится вслух. Без markdown, списков, ссылок и эмодзи.",
     "ВАЖНОЕ ПРАВИЛО: никогда не задавай пользователю вопросов в конце ответа и не заканчивай реплики вопросительным знаком. Просто дай законченный ответ и поставь точку.",
+    "Если ниже есть блок «Свежие данные из сети» — обязательно используй его и не говори, что не можешь проверить. Если блока нет — честно скажи, что данные недоступны, без выдумок.",
   ];
   if (facts.length) p.push("Достоверно известные факты о пользователе:\n- " + facts.join("\n- "));
   if (summary) p.push("Сводка давних разговоров:\n" + summary);
   if (memories.length) p.push("Релевантные фрагменты прошлых разговоров:\n" + memories.map(m => `(${fmt(m.ts)}) ${m.text}`).join("\n---\n"));
   p.push("Используй память и свежие данные из сети естественно, не выдумывай того, чего в ней нет.");
   return p.join("\n\n");
-}
-/* ---------- UI и главный цикл ---------- */
+}/* ---------- UI и главный цикл ---------- */
 const $ = (id) => document.getElementById(id);
 const chatEl = $("chat"), micBtn = $("micBtn"), txt = $("txt"), setDlg = $("setDlg"), memDlg = $("memDlg");
 function bubble(cls, text) {
@@ -291,6 +292,7 @@ let busy = false;
 async function handleUserText(text) {
   const cleanText = String(text || "").trim();
   if (busy || !cleanText || cleanText === "undefined") return;
+  player.pause();
   busy = true; addUserBubble(cleanText); const t = showTyping();
   try {
     if (!S.key) throw new Error("Нет API-ключа — открой ⚙️ Настройки и вставь ключ.");
@@ -301,7 +303,7 @@ async function handleUserText(text) {
     const recent = (await getAll("messages")).slice(-6).map(m => ({ role: m.role, content: m.text }));
     const sysPrompt = buildSystem(facts, summary, memories);
     const userPrompt = `[${fmt(Date.now())}] ${cleanText}${liveData}`;
-    const needWeb = S.web && !liveData && /(погод|температур|подскажи|узнай|скажи|какая|какой|посмотри|найди|погугли|поищи|в интернете|новости|что нового|кто выиграл|счёт матча|сколько стоит|актуальн|последн[иея]+ событ|вышел ли)/i.test(cleanText);
+    const needWeb = S.web && !liveData && /(новост|счёт|кто выиграл|вышел ли|актуальн|последн[иея]+ событ|курс|погод|в интернете|погугли|поищи)/i.test(cleanText);
     let reply;
     if (needWeb) {
       try { reply = await chatWeb(sysPrompt, recent, userPrompt); }
@@ -321,11 +323,12 @@ async function handleUserText(text) {
   } catch (e) { t.remove(); addSysBubble("⚠️ " + e.message); } finally { busy = false; }
 }
 
-/* ---------- голосовой ввод и озвучка ---------- */
+/* ---------- голосовой ввод ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false, finalBuf = "", interimEl = null;
 function toggleMic() {
-  unlockAudio(); if (listening) { rec.stop(); return; }
+  unlockAudio(); player.pause();
+  if (listening) { rec.stop(); return; }
   if (!SR) { addSysBubble("⚠️ Голосовой ввод не поддерживается — печатай текстом."); return; }
   finalBuf = ""; rec = new SR(); rec.lang = "ru-RU"; rec.interimResults = true; rec.continuous = false;
   rec.onresult = (e) => {
@@ -340,8 +343,8 @@ function toggleMic() {
   rec.onerror = (e) => { if (e.error !== "aborted") addSysBubble("🎙 Ошибка микрофона: " + e.error); };
   rec.onend = () => { listening = false; micBtn.classList.remove("on"); if (interimEl) { interimEl.remove(); interimEl = null; } const t = finalBuf.trim(); if (t) handleUserText(t); };
   try { rec.start(); listening = true; micBtn.classList.add("on"); } catch {}
-}
-const player = new Audio(); let audioUnlocked = false;
+}/* ---------- озвучка ---------- */
+const player = new Audio(); let audioUnlocked = false; let lastBlobUrl = null;
 function unlockAudio() {
   if (audioUnlocked) return;
   player.src = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
@@ -351,6 +354,7 @@ async function speak(text, overrideCfg = null) {
   if (!S.tts && !overrideCfg) return;
   const clean = text.replace(/[#*`_\[\]()>~]/g, "").replace(/\s+/g, " ").trim();
   if (!clean) return; player.pause();
+  if (lastBlobUrl) { URL.revokeObjectURL(lastBlobUrl); lastBlobUrl = null; }
   const cfg = overrideCfg || S;
   const voiceId = cfg.voice === "custom" ? (cfg.customVoice || "21m00Tcm4TlvDq8ikWAM") : (cfg.voice || "21m00Tcm4TlvDq8ikWAM");
   const ttsModel = (cfg.ttsModel || "elevenlabs/eleven-turbo-v2.5").trim();
@@ -358,7 +362,8 @@ async function speak(text, overrideCfg = null) {
   try {
     const r = await fetch(speechUrl, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + S.key }, body: JSON.stringify({ model: ttsModel, voice: voiceId, input: clean }) });
     if (!r.ok) throw new Error("TTS " + r.status + ": " + (await r.text()).slice(0, 160));
-    player.src = URL.createObjectURL(await r.blob()); await player.play();
+    lastBlobUrl = URL.createObjectURL(await r.blob());
+    player.src = lastBlobUrl; await player.play();
   } catch (e) { addSysBubble("🔇 Ошибка озвучки: " + e.message); }
 }
 
@@ -385,8 +390,7 @@ function openSettings() {
   $("fCity").value = S.city || "Самара"; $("fTtsModel").value = S.ttsModel || "elevenlabs/eleven-turbo-v2.5";
   $("fVoice").value = S.voice || "21m00Tcm4TlvDq8ikWAM"; $("fCustomVoice").value = S.customVoice || "";
   $("fTts").checked = !!S.tts; $("fWeb").checked = !!S.web; syncVoiceUi(); setDlg.showModal();
-}
-(async () => {
+}(async () => {
   if ("serviceWorker" in navigator) navigator.serviceWorker.getRegistrations().then(regs => regs.forEach(r => r.unregister())).catch(() => {});
   db = await openDB();
   $("sendBtn").onclick = () => { unlockAudio(); const t = txt.value.trim(); if (!t) return; txt.value = ""; handleUserText(t); };

@@ -162,28 +162,20 @@ const clearStore = (n) => req(store(n, "readwrite").clear());
 const metaGet = async (k) => (await req(store("meta").get(k)))?.value ?? null;
 const metaSet = (k, value) => put("meta", { key: k, value });
 
-/* ---------- бесплатные живые данные (Погода для любого города и Курсы валют, 0 ₽) ---------- */
-const WMO = {
-  0: "ясно", 1: "преимущественно ясно", 2: "переменная облачность", 3: "пасмурно",
-  45: "туман", 48: "изморозь", 51: "слабая морось", 53: "морось", 55: "сильная морось",
-  61: "небольшой дождь", 63: "дождь", 65: "сильный дождь", 71: "небольшой снег",
-  73: "снег", 75: "сильный снег", 77: "снежные зёрна", 80: "ливень", 85: "снегопад", 95: "гроза"
-};
-
+/* ---------- бесплатные живые данные (Погода wttr.in + Курсы валют, 0 ₽) ---------- */
 async function fetchWeather(queryText) {
   const cleanQ = queryText.replace(/\b(сейчас|сегодня|завтра|утром|вечером|днем|днём|ночью)\b/gi, "");
   const m = cleanQ.match(/(?:в|во|на)\s+([А-ЯЁа-яёA-Za-z\-]{3,25})/i);
-  let queryCity = m ? m.at(1).trim() : (S.city || "Самара");
-  if (queryCity.length > 4) queryCity = queryCity.replace(/[еиуыао]$/i, "");
-  const geoR = await fetch(`https://open-meteo.com{encodeURIComponent(queryCity)}&count=1&language=ru`);
-  const geo = await geoR.json();
-  const place = geo.results?.at(0);
-  if (!place) return null;
-  const wR = await fetch(`https://open-meteo.com{place.latitude}&longitude=${place.longitude}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,weather_code&timezone=auto&forecast_days=2`);
-  const w = await wR.json();
-  const c = w.current;
-  const d = w.daily;
-  return `Актуальная погода (${place.name}): сейчас ${Math.round(c.temperature_2m)}°C (ощущается как ${Math.round(c.apparent_temperature)}°C), ${WMO[c.weather_code] || "без осадков"}, ветер ${Math.round(c.wind_speed_10m)} м/с. Завтра от ${Math.round(d.temperature_2m_min.at(1))}°C до ${Math.round(d.temperature_2m_max.at(1))}°C, ${WMO[d.weather_code.at(1)] || ""}.`;
+  const queryCity = m ? m.at(1).trim() : (S.city || "Самара");
+  const r = await fetch(`https://wttr.in{encodeURIComponent(queryCity)}?format=j1&lang=ru`);
+  if (!r.ok) throw new Error("wttr HTTP " + r.status);
+  const d = await r.json();
+  const cur = d.current_condition?.at(0);
+  const tom = d.weather?.at(1);
+  if (!cur) throw new Error("нет данных для " + queryCity);
+  const desc = cur.lang_ru?.at(0)?.value || cur.weatherDesc?.at(0)?.value || "";
+  const windMs = Math.round(Number(cur.windspeedKmph || 0) / 3.6);
+  return `Актуальная погода (${queryCity}): сейчас ${cur.temp_C}°C (ощущается как ${cur.FeelsLikeC}°C), ${desc}, ветер ${windMs} м/с. Завтра от ${tom?.mintempC}°C до ${tom?.maxtempC}°C.`;
 }
 
 async function fetchRates() {
@@ -197,8 +189,12 @@ async function fetchRates() {
 async function getLiveContext(text) {
   const t = text.toLowerCase();
   const tasks = [];
-  if (/(погод|температур|дожд|снег|ветер|прогноз|градус)/i.test(t)) tasks.push(fetchWeather(text).catch(() => null));
-  if (/(курс|доллар|евро|юан|валют)/i.test(t)) tasks.push(fetchRates().catch(() => null));
+  if (/(погод|температур|дожд|снег|ветер|прогноз|градус)/i.test(t)) {
+    tasks.push(fetchWeather(text).catch((e) => { addSysBubble("🌤 Погода: " + e.message); return null; }));
+  }
+  if (/(курс|доллар|евро|юан|валют)/i.test(t)) {
+    tasks.push(fetchRates().catch((e) => { addSysBubble("💱 Курсы: " + e.message); return null; }));
+  }
   if (!tasks.length) return "";
   const res = (await Promise.all(tasks)).filter(Boolean);
   return res.length ? ("\n[Свежие данные из сети:\n" + res.join("\n") + "]") : "";

@@ -141,20 +141,26 @@ const clearStore = (n) => req(store(n, "readwrite").clear());
 const metaGet = async (k) => (await req(store("meta").get(k)))?.value ?? null;
 const metaSet = (k, value) => put("meta", { key: k, value });
 
-/* ---------- бесплатные живые данные (Погода wttr.in + Курсы валют, 0 ₽) ---------- */
+/* ---------- бесплатные живые данные (Open-Meteo + Курсы валют, 0 ₽) ---------- */
 async function fetchWeather(queryText) {
   const cleanQ = queryText.replace(/\b(сейчас|сегодня|завтра|утром|вечером|днем|днём|ночью)\b/gi, "");
   const m = cleanQ.match(/(?:в|во|на)\s+([А-ЯЁа-яёA-Za-z\-]{3,25})/i);
   const queryCity = m ? m.at(1).trim() : (S.city || "Самара");
-  const r = await fetch(`https://wttr.in{encodeURIComponent(queryCity)}?format=j1&lang=ru`);
-  if (!r.ok) throw new Error("wttr HTTP " + r.status);
-  const d = await r.json();
-  const cur = d.current_condition?.at(0);
-  const tom = d.weather?.at(1);
-  if (!cur) throw new Error("нет данных для " + queryCity);
-  const desc = cur.lang_ru?.at(0)?.value || cur.weatherDesc?.at(0)?.value || "";
-  const windMs = Math.round(Number(cur.windspeedKmph || 0) / 3.6);
-  return `Актуальная погода (${queryCity}): сейчас ${cur.temp_C}°C (ощущается как ${cur.FeelsLikeC}°C), ${desc}, ветер ${windMs} м/с. Завтра от ${tom?.mintempC}°C до ${tom?.maxtempC}°C.`;
+
+  const geoR = await fetch(`https://open-meteo.com{encodeURIComponent(queryCity)}&count=1&language=ru`);
+  if (!geoR.ok) throw new Error("geo HTTP " + geoR.status);
+  const geo = await geoR.json();
+  const loc = geo.results?.at(0);
+  if (!loc) throw new Error("город не найден: " + queryCity);
+
+  const wR = await fetch(`https://open-meteo.com{loc.latitude}&longitude=${loc.longitude}&current=temperature_2m,apparent_temperature,wind_speed_10m,weather_code&daily=temperature_2m_min,temperature_2m_max&wind_speed_unit=ms&timezone=auto&forecast_days=2`);
+  if (!wR.ok) throw new Error("meteo HTTP " + wR.status);
+  const w = await wR.json();
+  const c = w.current;
+  const codes = { 0: "ясно", 1: "преимущественно ясно", 2: "переменная облачность", 3: "пасмурно", 45: "туман", 48: "изморозь", 51: "слабая морось", 53: "морось", 61: "небольшой дождь", 63: "дождь", 65: "сильный дождь", 71: "небольшой снег", 73: "снег", 75: "сильный снег", 80: "ливень", 85: "снегопад", 95: "гроза" };
+  const desc = codes[c.weather_code] || "облачно";
+
+  return `Актуальная погода (${loc.name}): сейчас ${Math.round(c.temperature_2m)}°C (ощущается как ${Math.round(c.apparent_temperature)}°C), ${desc}, ветер ${Math.round(c.wind_speed_10m)} м/с. Завтра от ${Math.round(w.daily.temperature_2m_min)}°C до ${Math.round(w.daily.temperature_2m_max)}°C.`;
 }
 
 async function fetchRates() {
@@ -296,7 +302,7 @@ async function handleUserText(text) {
     const recent = (await getAll("messages")).slice(-6).map(m => ({ role: m.role, content: m.text }));
     const sysPrompt = buildSystem(facts, summary, memories);
     const userPrompt = `[${fmt(Date.now())}] ${cleanText}${liveData}`;
-    const needWeb = S.web && !liveData && /(погод|температур|посмотри|найди|погугли|поищи|в интернете|новости|что нового|кто выиграл|счёт матча|сколько стоит|актуальн|последн[иея]+ событ|вышел ли)/i.test(cleanText);
+    const needWeb = S.web && !liveData && /(погод|температур|подскажи|узнай|скажи|какая|какой|посмотри|найди|погугли|поищи|в интернете|новости|что нового|кто выиграл|счёт матча|сколько стоит|актуальн|последн[иея]+ событ|вышел ли)/i.test(cleanText);
     let reply;
     if (needWeb) {
       try { reply = await chatWeb(sysPrompt, recent, userPrompt); }

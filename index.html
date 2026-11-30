@@ -68,6 +68,9 @@
     <label>Фоновая модель (память и сводка):
       <input id="fBgModel" type="text" />
     </label>
+    <label>Мой город по умолчанию (для погоды):
+      <input id="fCity" type="text" placeholder="Самара" />
+    </label>
     <label>ID модели TTS (из каталога ProxyAPI):
       <input id="fTtsModel" type="text" placeholder="elevenlabs/eleven-turbo-v2.5" />
     </label>
@@ -88,6 +91,9 @@
     </label>
     <label style="display:flex;align-items:center;gap:8px;margin-top:8px;">
       <input id="fTts" type="checkbox" /> Озвучивать ответы голосом
+    </label>
+    <label style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+      <input id="fWeb" type="checkbox" /> Умный веб-поиск в интернете
     </label>
     <div class="dlg-actions">
       <button id="closeSet">Закрыть</button>
@@ -113,10 +119,12 @@ let S = {
   key: "",
   model: "gpt-6.2-sol",
   bgModel: "gpt-6-luna",
+  city: "Самара",
   ttsModel: "elevenlabs/eleven-turbo-v2.5",
   voice: "21m00Tcm4TlvDq8ikWAM",
   customVoice: "",
-  tts: true
+  tts: true,
+  web: true
 };
 const saveS = () => localStorage.setItem("aya_settings", JSON.stringify(S));
 try {
@@ -125,6 +133,8 @@ try {
   let migrated = false;
   if (!S.model || S.model === "gpt-4o-mini") { S.model = "gpt-6.2-sol"; migrated = true; }
   if (!S.bgModel) { S.bgModel = "gpt-6-luna"; migrated = true; }
+  if (!S.city) { S.city = "Самара"; migrated = true; }
+  if (typeof S.web !== "boolean") { S.web = true; migrated = true; }
   if (!S.ttsModel || S.ttsModel === "elevenlabs/eleven-multilingual-v2") {
     S.ttsModel = "elevenlabs/eleven-turbo-v2.5";
     migrated = true;
@@ -162,6 +172,51 @@ const clearStore = (n) => req(store(n, "readwrite").clear());
 const metaGet = async (k) => (await req(store("meta").get(k)))?.value ?? null;
 const metaSet = (k, value) => put("meta", { key: k, value });
 
+/* ---------- бесплатные живые данные (Погода Open-Meteo и Курсы валют, 0 ₽) ---------- */
+const WMO = {
+  0: "ясно", 1: "преимущественно ясно", 2: "переменная облачность", 3: "пасмурно",
+  45: "туман", 48: "изморозь", 51: "слабая морось", 53: "морось", 55: "сильная морось",
+  61: "небольшой дождь", 63: "дождь", 65: "сильный дождь", 71: "небольшой снег",
+  73: "снег", 75: "сильный снег", 77: "снежные зёрна", 80: "ливень", 85: "снегопад", 95: "гроза"
+};
+
+async function fetchWeather(queryText) {
+  const m = queryText.match(/погод[а-я]*\s+(?:в|во)\s+([А-ЯЁа-яё\-]{3,25})/i);
+  const rawCity = m ? m[1] : (S.city || "Самара");
+  const geoR = await fetch(`https://open-meteo.com{encodeURIComponent(rawCity)}&count=1&language=ru`);
+  const geo = await geoR.json();
+  const place = geo.results?.at(0);
+  if (!place) return null;
+  const wR = await fetch(`https://open-meteo.com{place.latitude}&longitude=${place.longitude}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,weather_code&timezone=auto&forecast_days=2`);
+  const w = await wR.json();
+  const c = w.current;
+  const d = w.daily;
+  return `Актуальная погода (${place.name}): сейчас ${Math.round(c.temperature_2m)}°C (ощущается как ${Math.round(c.apparent_temperature)}°C), ${WMO[c.weather_code] || "без осадков"}, ветер ${Math.round(c.wind_speed_10m)} м/с. Завтра от ${Math.round(d.temperature_2m_min[1])}°C до ${Math.round(d.temperature_2m_max[1])}°C, ${WMO[d.weather_code[1]] || ""}.`;
+}
+
+async function fetchRates() {
+  const r = await fetch("https://er-api.com");
+  const d = await r.json();
+  if (!d?.rates?.RUB) return null;
+  const usd = d.rates.RUB;
+  const eur = usd / d.rates.EUR;
+  const cny = usd / d.rates.CNY;
+  return `Актуальные курсы валют к рублю: 1 доллар США = ${usd.toFixed(2)} ₽, 1 евро = ${eur.toFixed(2)} ₽, 1 юань = ${cny.toFixed(2)} ₽.`;
+}
+
+async function getLiveContext(text) {
+  const t = text.toLowerCase();
+  const tasks = [];
+  if (/(погод|температур|дожд|снег|ветер|прогноз|градус)/i.test(t)) {
+    tasks.push(fetchWeather(text).catch(() => null));
+  }
+  if (/(курс|доллар|евро|юан|валют)/i.test(t)) {
+    tasks.push(fetchRates().catch(() => null));
+  }
+  if (!tasks.length) return "";
+  const res = (await Promise.all(tasks)).filter(Boolean);
+  return res.length ? ("\n[Свежие данные из сети:\n" + res.join("\n") + "]") : "";
+}
 /* ---------- API ---------- */
 async function api(path, body) {
   const r = await fetch(S.base.replace(/\/$/, "") + path, {
@@ -176,7 +231,7 @@ const chat = (messages, o = {}) => api("/chat/completions", { model: S.model, me
   .then(d => (d.choices?.at(0)?.message?.content || "").trim());
 const embed = async (texts) => (await api("/embeddings", { model: "text-embedding-3-small", input: texts })).data.map(d => d.embedding);
 
-/* ---------- векторный поиск по прошлым разговорам (оптимизировано: k=3) ---------- */
+/* ---------- векторный поиск по прошлым разговорам ---------- */
 const norm = (v) => { const n = Math.hypot(...v) || 1; return v.map(x => x / n); };
 const cos = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 async function recall(query, k = 3, minSim = 0.45) {
@@ -241,21 +296,22 @@ async function maybeSummarize() {
   await metaSet("summary", s);
   await metaSet("summarizedUntil", cutoff);
 }
-/* ---------- системный промпт (статичный для кэширования токенов) ---------- */
+
+/* ---------- системный промпт ---------- */
 const fmt = (ts) => new Date(ts).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
 function buildSystem(facts, summary, memories) {
   const p = [
     "Ты — Ая, девушка, личный голосовой ассистент пользователя. Всегда говори о себе строго в женском роде (например: «поняла», «нашла», «запомнила», «рада помочь»). Вы ведёте давний диалог, и ты постоянно его помнишь.",
-    "Отвечай по-русски, тепло и по делу, 1–4 коротких предложения: текст произносится вслух. Без markdown, списков и эмодзи.",
+    `Пользователь живёт в городе ${S.city || "Самара"}.`,
+    "Отвечай по-русски, тепло и по делу, 1–4 коротких предложения: текст произносится вслух. Без markdown, списков, ссылок и эмодзи.",
     "ВАЖНОЕ ПРАВИЛО: никогда не задавай пользователю вопросов в конце ответа и не заканчивай реплики вопросительным знаком. Просто дай законченный ответ и поставь точку.",
   ];
   if (facts.length) p.push("Достоверно известные факты о пользователе:\n- " + facts.join("\n- "));
   if (summary) p.push("Сводка давних разговоров:\n" + summary);
   if (memories.length) p.push("Релевантные фрагменты прошлых разговоров:\n" + memories.map(m => `(${fmt(m.ts)}) ${m.text}`).join("\n---\n"));
-  p.push("Используй память естественно, не выдумывай того, чего в ней нет.");
+  p.push("Используй память и свежие данные из сети естественно, не выдумывай того, чего в ней нет.");
   return p.join("\n\n");
 }
-
 /* ---------- UI ---------- */
 const $ = (id) => document.getElementById(id);
 const chatEl = $("chat"), micBtn = $("micBtn"), txt = $("txt");
@@ -273,7 +329,7 @@ const addBotBubble = (t) => bubble("bot", t);
 const addSysBubble = (t) => bubble("sys", t);
 const showTyping = () => bubble("bot typing", "…");
 
-/* ---------- главный цикл (с экономией токенов) ---------- */
+/* ---------- главный цикл (с погодой, курсами и умным веб-поиском) ---------- */
 let busy = false;
 async function handleUserText(text) {
   const cleanText = String(text || "").trim();
@@ -284,17 +340,32 @@ async function handleUserText(text) {
   try {
     if (!S.key) throw new Error("Нет API-ключа — открой ⚙️ Настройки и вставь ключ.");
     const isShort = cleanText.length < 15;
-    const [facts, summary, memories] = await Promise.all([
+    const [facts, summary, memories, liveData] = await Promise.all([
       allFacts(),
       metaGet("summary"),
-      isShort ? Promise.resolve([]) : recall(cleanText)
+      isShort ? Promise.resolve([]) : recall(cleanText),
+      getLiveContext(cleanText)
     ]);
     const recent = (await getAll("messages")).slice(-6).map(m => ({ role: m.role, content: m.text }));
-    const reply = await chat([
+    const needWeb = S.web && !liveData && /(найди|погугли|поищи|в интернете|новости|что нового|кто выиграл|счёт матча|сколько стоит|актуальн|последн[иея]+ событ|вышел ли)/i.test(cleanText);
+
+    const msgs = [
       { role: "system", content: buildSystem(facts, summary, memories) },
       ...recent,
-      { role: "user", content: `[${fmt(Date.now())}] ${cleanText}` },
-    ]);
+      { role: "user", content: `[${fmt(Date.now())}] ${cleanText}${liveData}` },
+    ];
+
+    let reply;
+    if (needWeb) {
+      try {
+        reply = await chat(msgs, { tools: [{ type: "web_search" }] });
+      } catch {
+        reply = await chat(msgs);
+      }
+    } else {
+      reply = await chat(msgs);
+    }
+
     t.remove();
     addBotBubble(reply);
     speak(reply);
@@ -332,7 +403,7 @@ function toggleMic() {
     let interim = "";
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const r = e.results[i];
-      const alt = r && r.item ? r.item(0) : (r && r);
+      const alt = r && r.item ? r.item(0) : (r && r[0]);
       const chunk = (alt && typeof alt.transcript === "string") ? alt.transcript : "";
       if (r.isFinal) finalBuf += chunk + " ";
       else interim += chunk;
@@ -424,10 +495,12 @@ function openSettings() {
   $("fKey").value = S.key;
   $("fModel").value = S.model;
   $("fBgModel").value = S.bgModel || "gpt-6-luna";
+  $("fCity").value = S.city || "Самара";
   $("fTtsModel").value = S.ttsModel || "elevenlabs/eleven-turbo-v2.5";
   $("fVoice").value = S.voice || "21m00Tcm4TlvDq8ikWAM";
   $("fCustomVoice").value = S.customVoice || "";
   $("fTts").checked = !!S.tts;
+  $("fWeb").checked = !!S.web;
   syncVoiceUi();
   setDlg.showModal();
 }
@@ -465,10 +538,12 @@ function openSettings() {
     S.key = $("fKey").value.trim();
     S.model = $("fModel").value.trim() || "gpt-6.2-sol";
     S.bgModel = $("fBgModel").value.trim() || "gpt-6-luna";
+    S.city = $("fCity").value.trim() || "Самара";
     S.ttsModel = $("fTtsModel").value.trim() || "elevenlabs/eleven-turbo-v2.5";
     S.voice = $("fVoice").value;
     S.customVoice = $("fCustomVoice").value.trim();
     S.tts = $("fTts").checked;
+    S.web = $("fWeb").checked;
     saveS();
     setDlg.close();
     addSysBubble("Настройки сохранены ✅");

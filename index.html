@@ -108,12 +108,12 @@
       <button id="closeMem" class="primary">Закрыть</button>
     </div>
   </dialog>
-  <script>
+    <script>
 "use strict";
 
 /* ---------- настройки и авто-миграция ---------- */
 let S = {
-  base: "https://api.proxyapi.ru/openai/v1",
+  base: "https://proxyapi.ru",
   key: "",
   model: "gpt-6.2-sol",
   bgModel: "gpt-6-luna",
@@ -139,7 +139,7 @@ try {
     migrated = true;
   }
   if (!S.base || S.base === "https://openai.com" || S.base === "https://proxyapi.ru") {
-    S.base = "https://api.proxyapi.ru/openai/v1";
+    S.base = "https://proxyapi.ru";
     migrated = true;
   }
   if (migrated) saveS();
@@ -177,7 +177,7 @@ async function api(path, body) {
   return r.json();
 }
 const chat = (messages, o = {}) => api("/chat/completions", { model: S.model, messages, temperature: 0.7, max_tokens: 600, ...o })
-  .then(d => (d.choices?.?.message?.content || "").trim());
+  .then(d => (d.choices?.at(0)?.message?.content || "").trim());
 const embed = async (texts) => (await api("/embeddings", { model: "text-embedding-3-small", input: texts })).data.map(d => d.embedding);
 
 /* ---------- векторный поиск по прошлым разговорам ---------- */
@@ -330,7 +330,8 @@ function toggleMic() {
     let interim = "";
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const r = e.results[i];
-      const chunk = (r && r && typeof r.transcript === "string") ? r.transcript : "";
+      const alt = r && r[0];
+      const chunk = (alt && typeof alt.transcript === "string") ? alt.transcript : "";
       if (r.isFinal) finalBuf += chunk + " ";
       else interim += chunk;
     }
@@ -367,7 +368,6 @@ async function speak(text, overrideCfg = null) {
   const cfg = overrideCfg || S;
   const voiceId = cfg.voice === "custom" ? (cfg.customVoice || "21m00Tcm4TlvDq8ikWAM") : (cfg.voice || "21m00Tcm4TlvDq8ikWAM");
   const ttsModel = cfg.ttsModel || "elevenlabs/eleven-multilingual-v2";
-  // Единый эндпоинт ProxyAPI для сторонних TTS-моделей (/v1/audio/speech)
   const speechUrl = S.base.replace(/\/openai\/v1\/?$/, "/v1").replace(/\/$/, "") + "/audio/speech";
   try {
     const r = await fetch(speechUrl, {
@@ -465,7 +465,7 @@ function openSettings() {
 
   $("saveSet").onclick = () => {
     unlockAudio();
-    S.base = $("fBase").value.trim() || "https://api.proxyapi.ru/openai/v1";
+    S.base = $("fBase").value.trim() || "https://proxyapi.ru";
     S.key = $("fKey").value.trim();
     S.model = $("fModel").value.trim() || "gpt-6.2-sol";
     S.bgModel = $("fBgModel").value.trim() || "gpt-6-luna";

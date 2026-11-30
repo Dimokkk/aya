@@ -56,10 +56,10 @@
 
   <dialog id="setDlg">
     <h2>Настройки</h2>
-    <label>Base URL (OpenAI или прокси):
+    <label>Base URL (ProxyAPI):
       <input id="fBase" type="text" />
     </label>
-    <label>API Key:
+    <label>API Key (ProxyAPI):
       <input id="fKey" type="password" placeholder="sk-..." />
     </label>
     <label>Основная модель (ответы):
@@ -68,17 +68,27 @@
     <label>Фоновая модель (память и сводка):
       <input id="fBgModel" type="text" />
     </label>
-    <label>Голос озвучки (OpenAI TTS):
+    <label>Модель голоса (ElevenLabs через ProxyAPI):
+      <select id="fTtsModel">
+        <option value="elevenlabs/eleven-multilingual-v2">Eleven Multilingual v2 (максимально живой)</option>
+        <option value="elevenlabs/eleven-flash-v2-5">Eleven Flash v2.5 (мгновенный ответ)</option>
+        <option value="elevenlabs/eleven-v3">Eleven v3 (выразительный)</option>
+      </select>
+    </label>
+    <label>Голос ElevenLabs:
       <div class="row-flex">
         <select id="fVoice">
-          <option value="nova">Nova (мягкий, живой)</option>
-          <option value="coral">Coral (тёплый, естественный)</option>
-          <option value="sage">Sage (спокойный, бархатный)</option>
-          <option value="shimmer">Shimmer (звонкий)</option>
-          <option value="alloy">Alloy (нейтральный)</option>
+          <option value="21m00Tcm4TlvDq8ikWAM">Rachel (мягкий, естественный)</option>
+          <option value="EXAVITQu4vr4xnSDxMaL">Bella (тёплый, нежный)</option>
+          <option value="XB0fDUnXU5powFXDhCwa">Charlotte (бархатный, живой)</option>
+          <option value="MF3mGyEYCl7XYWbV9V6O">Elli (лёгкий, дружелюбный)</option>
+          <option value="custom">Свой Voice ID...</option>
         </select>
         <button type="button" id="testVoiceBtn" class="btn-sm">🔊 Тест</button>
       </div>
+    </label>
+    <label id="customVoiceWrap" style="display:none;">Свой Voice ID (из библиотеки ElevenLabs):
+      <input id="fCustomVoice" type="text" placeholder="Например: pNInz6obpgDQGcFmaJgB" />
     </label>
     <label style="display:flex;align-items:center;gap:8px;margin-top:8px;">
       <input id="fTts" type="checkbox" /> Озвучивать ответы голосом
@@ -103,11 +113,13 @@
 
 /* ---------- настройки и авто-миграция ---------- */
 let S = {
-  base: "https://proxyapi.ru",
+  base: "https://api.proxyapi.ru/openai/v1",
   key: "",
   model: "gpt-6.2-sol",
   bgModel: "gpt-6-luna",
-  voice: "nova",
+  ttsModel: "elevenlabs/eleven-multilingual-v2",
+  voice: "21m00Tcm4TlvDq8ikWAM",
+  customVoice: "",
   tts: true
 };
 const saveS = () => localStorage.setItem("aya_settings", JSON.stringify(S));
@@ -117,9 +129,17 @@ try {
   let migrated = false;
   if (!S.model || S.model === "gpt-4o-mini") { S.model = "gpt-6.2-sol"; migrated = true; }
   if (!S.bgModel) { S.bgModel = "gpt-6-luna"; migrated = true; }
-  if (!S.voice) { S.voice = "nova"; migrated = true; }
+  if (!S.ttsModel || !S.ttsModel.startsWith("elevenlabs/")) {
+    S.ttsModel = "elevenlabs/eleven-multilingual-v2";
+    migrated = true;
+  }
+  const validVoices = ["21m00Tcm4TlvDq8ikWAM", "EXAVITQu4vr4xnSDxMaL", "XB0fDUnXU5powFXDhCwa", "MF3mGyEYCl7XYWbV9V6O", "custom"];
+  if (!validVoices.includes(S.voice)) {
+    S.voice = "21m00Tcm4TlvDq8ikWAM";
+    migrated = true;
+  }
   if (!S.base || S.base === "https://openai.com" || S.base === "https://proxyapi.ru") {
-    S.base = "https://proxyapi.ru";
+    S.base = "https://api.proxyapi.ru/openai/v1";
     migrated = true;
   }
   if (migrated) saveS();
@@ -157,7 +177,7 @@ async function api(path, body) {
   return r.json();
 }
 const chat = (messages, o = {}) => api("/chat/completions", { model: S.model, messages, temperature: 0.7, max_tokens: 600, ...o })
-  .then(d => (d.choices?.[0]?.message?.content || "").trim());
+  .then(d => (d.choices?.?.message?.content || "").trim());
 const embed = async (texts) => (await api("/embeddings", { model: "text-embedding-3-small", input: texts })).data.map(d => d.embedding);
 
 /* ---------- векторный поиск по прошлым разговорам ---------- */
@@ -310,7 +330,7 @@ function toggleMic() {
     let interim = "";
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const r = e.results[i];
-      const chunk = (r && r[0] && typeof r[0].transcript === "string") ? r[0].transcript : "";
+      const chunk = (r && r && typeof r.transcript === "string") ? r.transcript : "";
       if (r.isFinal) finalBuf += chunk + " ";
       else interim += chunk;
     }
@@ -331,7 +351,7 @@ function toggleMic() {
   try { rec.start(); listening = true; micBtn.classList.add("on"); } catch {}
 }
 
-/* ---------- живая нейро-озвучка (OpenAI TTS через ProxyAPI) ---------- */
+/* ---------- живая озвучка ElevenLabs через ProxyAPI ---------- */
 const player = new Audio();
 let audioUnlocked = false;
 function unlockAudio() {
@@ -339,24 +359,33 @@ function unlockAudio() {
   player.src = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
   player.play().then(() => { player.pause(); audioUnlocked = true; }).catch(() => {});
 }
-async function speak(text, overrideVoice = null) {
-  if (!S.tts && !overrideVoice) return;
+async function speak(text, overrideCfg = null) {
+  if (!S.tts && !overrideCfg) return;
   const clean = text.replace(/[#*`_\[\]()>~]/g, "").replace(/\s+/g, " ").trim();
   if (!clean) return;
   player.pause();
-  const voiceToUse = overrideVoice || S.voice || "nova";
+  const cfg = overrideCfg || S;
+  const voiceId = cfg.voice === "custom" ? (cfg.customVoice || "21m00Tcm4TlvDq8ikWAM") : (cfg.voice || "21m00Tcm4TlvDq8ikWAM");
+  const ttsModel = cfg.ttsModel || "elevenlabs/eleven-multilingual-v2";
+  // Единый эндпоинт ProxyAPI для сторонних TTS-моделей (/v1/audio/speech)
+  const speechUrl = S.base.replace(/\/openai\/v1\/?$/, "/v1").replace(/\/$/, "") + "/audio/speech";
   try {
-    const r = await fetch(S.base.replace(/\/$/, "") + "/audio/speech", {
+    const r = await fetch(speechUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + S.key },
       body: JSON.stringify({
-        model: "gpt-4o-mini-tts",
-        voice: voiceToUse,
+        model: ttsModel,
+        voice: voiceId,
         input: clean,
-        instructions: "Говори живым, естественным, тёплым женским голосом на русском языке, с естественными интонациями и паузами, без акцента."
+        voice_settings: {
+          stability: 0.45,
+          similarity_boost: 0.8,
+          style: 0.35,
+          use_speaker_boost: true
+        }
       }),
     });
-    if (!r.ok) throw new Error("TTS " + r.status + ": " + (await r.text()).slice(0, 100));
+    if (!r.ok) throw new Error("ElevenLabs " + r.status + ": " + (await r.text()).slice(0, 140));
     const blob = await r.blob();
     player.src = URL.createObjectURL(blob);
     await player.play();
@@ -391,13 +420,19 @@ async function wipe() {
 }
 
 /* ---------- настройки ---------- */
+function syncVoiceUi() {
+  $("customVoiceWrap").style.display = $("fVoice").value === "custom" ? "block" : "none";
+}
 function openSettings() {
   $("fBase").value = S.base;
   $("fKey").value = S.key;
   $("fModel").value = S.model;
   $("fBgModel").value = S.bgModel || "gpt-6-luna";
-  $("fVoice").value = S.voice || "nova";
+  $("fTtsModel").value = S.ttsModel || "elevenlabs/eleven-multilingual-v2";
+  $("fVoice").value = S.voice || "21m00Tcm4TlvDq8ikWAM";
+  $("fCustomVoice").value = S.customVoice || "";
   $("fTts").checked = !!S.tts;
+  syncVoiceUi();
   setDlg.showModal();
 }
 
@@ -412,23 +447,31 @@ function openSettings() {
   txt.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("sendBtn").onclick(); } });
   micBtn.onclick = toggleMic;
   $("setBtn").onclick = openSettings;
+  $("fVoice").onchange = syncVoiceUi;
   $("memBtn").onclick = showMemory;
   $("expBtn").onclick = exportMemory;
   $("wipeBtn").onclick = wipe;
   $("closeSet").onclick = () => setDlg.close();
   $("closeMem").onclick = () => memDlg.close();
+
   $("testVoiceBtn").onclick = () => {
     unlockAudio();
-    const v = $("fVoice").value;
-    speak("Привет, Дмитрий! Я Ая, проверяю как звучит этот голос.", v);
+    speak("Привет, Дмитрий! Я Ая, теперь я говорю живым голосом ElevenLabs.", {
+      ttsModel: $("fTtsModel").value,
+      voice: $("fVoice").value,
+      customVoice: $("fCustomVoice").value.trim()
+    });
   };
+
   $("saveSet").onclick = () => {
     unlockAudio();
-    S.base = $("fBase").value.trim() || "https://proxyapi.ru";
+    S.base = $("fBase").value.trim() || "https://api.proxyapi.ru/openai/v1";
     S.key = $("fKey").value.trim();
     S.model = $("fModel").value.trim() || "gpt-6.2-sol";
     S.bgModel = $("fBgModel").value.trim() || "gpt-6-luna";
-    S.voice = $("fVoice").value || "nova";
+    S.ttsModel = $("fTtsModel").value;
+    S.voice = $("fVoice").value;
+    S.customVoice = $("fCustomVoice").value.trim();
     S.tts = $("fTts").checked;
     saveS();
     setDlg.close();

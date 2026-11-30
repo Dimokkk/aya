@@ -45,9 +45,7 @@
       <button id="setBtn" title="Настройки">⚙️</button>
     </div>
   </header>
-
   <div id="chat"></div>
-
   <div class="input-bar">
     <input id="txt" type="text" placeholder="Напиши или нажми 🎤..." />
     <button id="sendBtn" class="btn">➤</button>
@@ -55,24 +53,12 @@
   </div>
   <dialog id="setDlg">
     <h2>Настройки</h2>
-    <label>Base URL (ProxyAPI):
-      <input id="fBase" type="text" />
-    </label>
-    <label>API Key (ProxyAPI):
-      <input id="fKey" type="password" placeholder="sk-..." />
-    </label>
-    <label>Основная модель (ответы):
-      <input id="fModel" type="text" />
-    </label>
-    <label>Фоновая модель (память и сводка):
-      <input id="fBgModel" type="text" />
-    </label>
-    <label>Мой город по умолчанию (для погоды):
-      <input id="fCity" type="text" placeholder="Самара" />
-    </label>
-    <label>ID модели TTS (из каталога ProxyAPI):
-      <input id="fTtsModel" type="text" placeholder="elevenlabs/eleven-turbo-v2.5" />
-    </label>
+    <label>Base URL (ProxyAPI):<input id="fBase" type="text" /></label>
+    <label>API Key (ProxyAPI):<input id="fKey" type="password" placeholder="sk-..." /></label>
+    <label>Основная модель (ответы):<input id="fModel" type="text" /></label>
+    <label>Фоновая модель (память и сводка):<input id="fBgModel" type="text" /></label>
+    <label>Мой город по умолчанию (для погоды):<input id="fCity" type="text" placeholder="Самара" /></label>
+    <label>ID модели TTS (из каталога ProxyAPI):<input id="fTtsModel" type="text" placeholder="elevenlabs/eleven-turbo-v2.5" /></label>
     <label>Голос ElevenLabs:
       <div class="row-flex">
         <select id="fVoice">
@@ -85,21 +71,14 @@
         <button type="button" id="testVoiceBtn" class="btn-sm">🔊 Тест</button>
       </div>
     </label>
-    <label id="customVoiceWrap" style="display:none;">Свой Voice ID:
-      <input id="fCustomVoice" type="text" placeholder="Например: pNInz6obpgDQGcFmaJgB" />
-    </label>
-    <label style="display:flex;align-items:center;gap:8px;margin-top:8px;">
-      <input id="fTts" type="checkbox" /> Озвучивать ответы голосом
-    </label>
-    <label style="display:flex;align-items:center;gap:8px;margin-top:6px;">
-      <input id="fWeb" type="checkbox" /> Умный веб-поиск в интернете
-    </label>
+    <label id="customVoiceWrap" style="display:none;">Свой Voice ID:<input id="fCustomVoice" type="text" placeholder="Например: pNInz6obpgDQGcFmaJgB" /></label>
+    <label style="display:flex;align-items:center;gap:8px;margin-top:8px;"><input id="fTts" type="checkbox" /> Озвучивать ответы голосом</label>
+    <label style="display:flex;align-items:center;gap:8px;margin-top:6px;"><input id="fWeb" type="checkbox" /> Умный веб-поиск в интернете</label>
     <div class="dlg-actions">
       <button id="closeSet">Закрыть</button>
       <button id="saveSet" class="primary">Сохранить</button>
     </div>
   </dialog>
-
   <dialog id="memDlg">
     <h2>Память Аи</h2>
     <div id="memOut"></div>
@@ -200,8 +179,9 @@ async function getLiveContext(text) {
   return res.length ? ("\n[Свежие данные из сети:\n" + res.join("\n") + "]") : "";
 }
 /* ---------- API ---------- */
+const getOpenAiBase = () => S.base.replace(/\/$/, "");
 async function api(path, body) {
-  const r = await fetch(S.base.replace(/\/$/, "") + path, {
+  const r = await fetch(getOpenAiBase() + path, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + S.key },
     body: JSON.stringify(body),
@@ -211,33 +191,42 @@ async function api(path, body) {
 }
 const chat = (messages, o = {}) => api("/chat/completions", { model: S.model, messages, temperature: 0.7, max_tokens: 450, ...o })
   .then(d => (d.choices?.at(0)?.message?.content || "").trim());
+
+async function chatWeb(systemPrompt, recentMsgs, userPrompt) {
+  const input = [
+    { role: "system", content: systemPrompt },
+    ...recentMsgs,
+    { role: "user", content: userPrompt }
+  ];
+  const d = await api("/responses", {
+    model: S.model,
+    input,
+    tools: [{ type: "web_search" }],
+    temperature: 0.7,
+    max_output_tokens: 500
+  });
+  if (d.output_text) return d.output_text.trim();
+  const msgItem = (d.output || []).find(x => x.type === "message");
+  const txtPart = (msgItem?.content || []).find(c => c.type === "output_text");
+  return (txtPart?.text || "").trim();
+}
 const embed = async (texts) => (await api("/embeddings", { model: "text-embedding-3-small", input: texts })).data.map(d => d.embedding);
 
-/* ---------- векторный поиск по прошлым разговорам ---------- */
+/* ---------- векторный поиск, факты и сводка ---------- */
 const norm = (v) => { const n = Math.hypot(...v) || 1; return v.map(x => x / n); };
 const cos = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 async function recall(query, k = 3, minSim = 0.45) {
   const mems = await getAll("memories");
   if (!mems.length) return [];
   const [q] = (await embed([query])).map(norm);
-  return mems.map(m => ({ ts: m.ts, text: m.text, s: cos(q, m.vec) }))
-    .filter(m => m.s >= minSim)
-    .sort((a, b) => b.s - a.s)
-    .slice(0, k);
+  return mems.map(m => ({ ts: m.ts, text: m.text, s: cos(q, m.vec) })).filter(m => m.s >= minSim).sort((a, b) => b.s - a.s).slice(0, k);
 }
-
-/* ---------- факты о пользователе ---------- */
-async function allFacts() {
-  return (await getAll("facts")).sort((a, b) => a.id - b.id).map(f => f.text);
-}
+async function allFacts() { return (await getAll("facts")).sort((a, b) => a.id - b.id).map(f => f.text); }
 async function addFacts(list) {
   const have = new Set((await getAll("facts")).map(f => f.text.toLowerCase()));
   for (let t of list) {
     t = String(t).trim();
-    if (t && !have.has(t.toLowerCase())) {
-      have.add(t.toLowerCase());
-      await put("facts", { ts: Date.now(), text: t });
-    }
+    if (t && !have.has(t.toLowerCase())) { have.add(t.toLowerCase()); await put("facts", { ts: Date.now(), text: t }); }
   }
   const all = (await getAll("facts")).sort((a, b) => a.id - b.id);
   for (const f of all.slice(0, all.length - 80)) await req(store("facts", "readwrite").delete(f.id));
@@ -250,40 +239,29 @@ const parseArr = (t) => {
 };
 async function extractFacts(userText, reply) {
   const raw = await chat([{ role: "user", content:
-    "Выдели из реплики пользователя устойчивые факты о нём (имя, работа, проекты, предпочтения, " +
-    "важные события, планы, близкие люди). Только то, что стоит помнить долго.\n" +
-    `Реплика пользователя: «${userText.slice(0, 800)}»\nОтвет ассистента: «${reply.slice(0, 400)}»\n` +
-    "Верни ТОЛЬКО JSON-массив коротких строк на русском. Если фактов нет — []."
+    `Выдели из реплики пользователя устойчивые факты о нём (имя, работа, проекты, предпочтения, важные события, планы, близкие люди).\nРеплика: «${userText.slice(0, 800)}»\nОтвет: «${reply.slice(0, 400)}»\nВерни ТОЛЬКО JSON-массив коротких строк на русском. Если фактов нет — [].`
   }], { model: S.bgModel || S.model, temperature: 0, max_tokens: 250 });
   return parseArr(raw).map(x => String(x).trim()).filter(Boolean).slice(0, 6);
 }
-
-/* ---------- сводка давних разговоров ---------- */
 const addMessage = (role, text) => put("messages", { ts: Date.now(), role, text });
 async function maybeSummarize() {
   const all = (await getAll("messages")).sort((a, b) => a.id - b.id);
   if (all.length < 22) return;
-  const lastId = all[all.length - 1].id;
-  const until = (await metaGet("summarizedUntil")) || 0;
-  const cutoff = lastId - 8;
+  const lastId = all[all.length - 1].id, until = (await metaGet("summarizedUntil")) || 0, cutoff = lastId - 8;
   if (cutoff - until < 8) return;
   const dropped = all.filter(m => m.id > until && m.id <= cutoff);
   const old = (await metaGet("summary")) || "(пока пусто)";
   const convo = dropped.map(m => (m.role === "user" ? "Пользователь: " : "Ассистент: ") + m.text.slice(0, 400)).join("\n");
-  const s = await chat([{ role: "user", content:
-    "Ты ведёшь сводку давних разговоров с пользователем.\n\n" +
-    `Текущая сводка:\n${old}\n\nНовые сообщения:\n${convo}\n\n` +
-    "Обнови сводку: сохрани всё важное (имена, факты, договорённости, темы), убери мелочи. До 200 слов, только текст."
-  }], { model: S.bgModel || S.model, temperature: 0.2, max_tokens: 350 });
-  await metaSet("summary", s);
-  await metaSet("summarizedUntil", cutoff);
+  const s = await chat([{ role: "user", content: `Обнови сводку разговоров (до 200 слов, только текст).\nТекущая сводка:\n${old}\n\nНовые сообщения:\n${convo}` }],
+    { model: S.bgModel || S.model, temperature: 0.2, max_tokens: 350 });
+  await metaSet("summary", s); await metaSet("summarizedUntil", cutoff);
 }
 
 /* ---------- системный промпт ---------- */
 const fmt = (ts) => new Date(ts).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
 function buildSystem(facts, summary, memories) {
   const p = [
-    "Ты — Ая, девушка, личный голосовой ассистент пользователя. Всегда говори о себе строго в женском роде (например: «поняла», «нашла», «запомнила», «рада помочь»). Вы ведёте давний диалог, и ты постоянно его помнишь.",
+    "Ты — Ая, девушка, личный голосовой ассистент пользователя. Всегда говори о себе строго в женском роде («поняла», «нашла», «запомнила»). Вы ведёте давний диалог, и ты постоянно его помнишь.",
     `Город пользователя по умолчанию: ${S.city || "Самара"}.`,
     "Отвечай по-русски, тепло и по делу, 1–4 коротких предложения: текст произносится вслух. Без markdown, списков, ссылок и эмодзи.",
     "ВАЖНОЕ ПРАВИЛО: никогда не задавай пользователю вопросов в конце ответа и не заканчивай реплики вопросительным знаком. Просто дай законченный ответ и поставь точку.",
@@ -294,31 +272,21 @@ function buildSystem(facts, summary, memories) {
   p.push("Используй память и свежие данные из сети естественно, не выдумывай того, чего в ней нет.");
   return p.join("\n\n");
 }
-/* ---------- UI ---------- */
+/* ---------- UI и главный цикл ---------- */
 const $ = (id) => document.getElementById(id);
-const chatEl = $("chat"), micBtn = $("micBtn"), txt = $("txt");
-const setDlg = $("setDlg"), memDlg = $("memDlg");
+const chatEl = $("chat"), micBtn = $("micBtn"), txt = $("txt"), setDlg = $("setDlg"), memDlg = $("memDlg");
 function bubble(cls, text) {
-  const d = document.createElement("div");
-  d.className = "msg " + cls;
-  d.textContent = text;
-  chatEl.appendChild(d);
-  chatEl.scrollTop = chatEl.scrollHeight;
-  return d;
+  const d = document.createElement("div"); d.className = "msg " + cls; d.textContent = text;
+  chatEl.appendChild(d); chatEl.scrollTop = chatEl.scrollHeight; return d;
 }
-const addUserBubble = (t) => bubble("user", t);
-const addBotBubble = (t) => bubble("bot", t);
-const addSysBubble = (t) => bubble("sys", t);
-const showTyping = () => bubble("bot typing", "…");
+const addUserBubble = (t) => bubble("user", t), addBotBubble = (t) => bubble("bot", t);
+const addSysBubble = (t) => bubble("sys", t), showTyping = () => bubble("bot typing", "…");
 
-/* ---------- главный цикл ---------- */
 let busy = false;
 async function handleUserText(text) {
   const cleanText = String(text || "").trim();
   if (busy || !cleanText || cleanText === "undefined") return;
-  busy = true;
-  addUserBubble(cleanText);
-  const t = showTyping();
+  busy = true; addUserBubble(cleanText); const t = showTyping();
   try {
     if (!S.key) throw new Error("Нет API-ключа — открой ⚙️ Настройки и вставь ключ.");
     const isShort = cleanText.length < 15;
@@ -326,22 +294,18 @@ async function handleUserText(text) {
       allFacts(), metaGet("summary"), isShort ? Promise.resolve([]) : recall(cleanText), getLiveContext(cleanText)
     ]);
     const recent = (await getAll("messages")).slice(-6).map(m => ({ role: m.role, content: m.text }));
-    const needWeb = S.web && !liveData && /(найди|погугли|поищи|в интернете|новости|что нового|кто выиграл|счёт матча|сколько стоит|актуальн|последн[иея]+ событ|вышел ли)/i.test(cleanText);
-    const msgs = [
-      { role: "system", content: buildSystem(facts, summary, memories) },
-      ...recent,
-      { role: "user", content: `[${fmt(Date.now())}] ${cleanText}${liveData}` },
-    ];
+    const sysPrompt = buildSystem(facts, summary, memories);
+    const userPrompt = `[${fmt(Date.now())}] ${cleanText}${liveData}`;
+    const needWeb = S.web && !liveData && /(погод|температур|посмотри|найди|погугли|поищи|в интернете|новости|что нового|кто выиграл|счёт матча|сколько стоит|актуальн|последн[иея]+ событ|вышел ли)/i.test(cleanText);
     let reply;
     if (needWeb) {
-      try { reply = await chat(msgs, { tools: [{ type: "web_search" }] }); } catch { reply = await chat(msgs); }
-    } else { reply = await chat(msgs); }
-
-    t.remove();
-    addBotBubble(reply);
-    speak(reply);
-    await addMessage("user", cleanText);
-    await addMessage("assistant", reply);
+      try { reply = await chatWeb(sysPrompt, recent, userPrompt); }
+      catch (we) { addSysBubble("🌐 Поиск: " + we.message); reply = await chat([{ role: "system", content: sysPrompt }, ...recent, { role: "user", content: userPrompt }]); }
+    } else {
+      reply = await chat([{ role: "system", content: sysPrompt }, ...recent, { role: "user", content: userPrompt }]);
+    }
+    t.remove(); addBotBubble(reply); speak(reply);
+    await addMessage("user", cleanText); await addMessage("assistant", reply);
     if (!isShort) {
       const doc = `Пользователь: ${cleanText.slice(0, 600)}\nАссистент: ${reply.slice(0, 600)}`;
       const [vec] = (await embed([doc])).map(norm);
@@ -356,16 +320,13 @@ async function handleUserText(text) {
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false, finalBuf = "", interimEl = null;
 function toggleMic() {
-  unlockAudio();
-  if (listening) { rec.stop(); return; }
+  unlockAudio(); if (listening) { rec.stop(); return; }
   if (!SR) { addSysBubble("⚠️ Голосовой ввод не поддерживается — печатай текстом."); return; }
   finalBuf = ""; rec = new SR(); rec.lang = "ru-RU"; rec.interimResults = true; rec.continuous = false;
   rec.onresult = (e) => {
     let interim = "";
     for (let i = e.resultIndex; i < e.results.length; i++) {
-      const r = e.results[i];
-      const alt = r && r.item ? r.item(0) : (r && r);
-      const chunk = (alt && typeof alt.transcript === "string") ? alt.transcript : "";
+      const r = e.results[i], alt = r?.item ? r.item(0) : r, chunk = alt?.transcript || "";
       if (r.isFinal) finalBuf += chunk + " "; else interim += chunk;
     }
     const preview = (finalBuf + interim).trim();
@@ -375,8 +336,7 @@ function toggleMic() {
   rec.onend = () => { listening = false; micBtn.classList.remove("on"); if (interimEl) { interimEl.remove(); interimEl = null; } const t = finalBuf.trim(); if (t) handleUserText(t); };
   try { rec.start(); listening = true; micBtn.classList.add("on"); } catch {}
 }
-const player = new Audio();
-let audioUnlocked = false;
+const player = new Audio(); let audioUnlocked = false;
 function unlockAudio() {
   if (audioUnlocked) return;
   player.src = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
@@ -385,57 +345,42 @@ function unlockAudio() {
 async function speak(text, overrideCfg = null) {
   if (!S.tts && !overrideCfg) return;
   const clean = text.replace(/[#*`_\[\]()>~]/g, "").replace(/\s+/g, " ").trim();
-  if (!clean) return;
-  player.pause();
+  if (!clean) return; player.pause();
   const cfg = overrideCfg || S;
   const voiceId = cfg.voice === "custom" ? (cfg.customVoice || "21m00Tcm4TlvDq8ikWAM") : (cfg.voice || "21m00Tcm4TlvDq8ikWAM");
   const ttsModel = (cfg.ttsModel || "elevenlabs/eleven-turbo-v2.5").trim();
   const speechUrl = S.base.replace(/\/openai\/v1\/?$/, "/v1").replace(/\/$/, "") + "/audio/speech";
   try {
-    const r = await fetch(speechUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + S.key },
-      body: JSON.stringify({ model: ttsModel, voice: voiceId, input: clean }),
-    });
+    const r = await fetch(speechUrl, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + S.key }, body: JSON.stringify({ model: ttsModel, voice: voiceId, input: clean }) });
     if (!r.ok) throw new Error("TTS " + r.status + ": " + (await r.text()).slice(0, 160));
-    player.src = URL.createObjectURL(await r.blob());
-    await player.play();
+    player.src = URL.createObjectURL(await r.blob()); await player.play();
   } catch (e) { addSysBubble("🔇 Ошибка озвучки: " + e.message); }
 }
 
-/* ---------- память и настройки ---------- */
+/* ---------- память, настройки и запуск ---------- */
 async function showMemory() {
   const [facts, msgs, mems, summary] = await Promise.all([allFacts(), getAll("messages"), getAll("memories"), metaGet("summary")]);
   let out = `сообщений: ${msgs.length}, фактов: ${facts.length}, эпизодов: ${mems.length}\n`;
   if (facts.length) out += "\n[факты о тебе]\n" + facts.map(f => "• " + f).join("\n");
   if (summary) out += "\n\n[сводка давних разговоров]\n" + summary;
-  $("memOut").textContent = out.trim() || "Пока пусто — пообщайся со мной!";
-  memDlg.showModal();
+  $("memOut").textContent = out.trim() || "Пока пусто — пообщайся со мной!"; memDlg.showModal();
 }
 async function exportMemory() {
   const dump = { exported: new Date().toISOString(), messages: await getAll("messages"), facts: await getAll("facts"), memories: await getAll("memories"), summary: await metaGet("summary") };
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(dump, null, 2)], { type: "application/json" }));
-  a.download = "aya-memory.json";
-  a.click();
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(dump, null, 2)], { type: "application/json" })); a.download = "aya-memory.json"; a.click();
 }
 async function wipe() {
   if (!confirm("Удалить ВСЮ память безвозвратно?")) return;
   for (const s of ["messages", "facts", "memories"]) await clearStore(s);
-  await metaSet("summary", ""); await metaSet("summarizedUntil", 0);
-  chatEl.innerHTML = ""; addSysBubble("Память очищена.");
+  await metaSet("summary", ""); await metaSet("summarizedUntil", 0); chatEl.innerHTML = ""; addSysBubble("Память очищена.");
 }
 function syncVoiceUi() { $("customVoiceWrap").style.display = $("fVoice").value === "custom" ? "block" : "none"; }
 function openSettings() {
-  $("fBase").value = S.base; $("fKey").value = S.key; $("fModel").value = S.model;
-  $("fBgModel").value = S.bgModel || "gpt-6-luna"; $("fCity").value = S.city || "Самара";
-  $("fTtsModel").value = S.ttsModel || "elevenlabs/eleven-turbo-v2.5";
+  $("fBase").value = S.base; $("fKey").value = S.key; $("fModel").value = S.model; $("fBgModel").value = S.bgModel || "gpt-6-luna";
+  $("fCity").value = S.city || "Самара"; $("fTtsModel").value = S.ttsModel || "elevenlabs/eleven-turbo-v2.5";
   $("fVoice").value = S.voice || "21m00Tcm4TlvDq8ikWAM"; $("fCustomVoice").value = S.customVoice || "";
-  $("fTts").checked = !!S.tts; $("fWeb").checked = !!S.web;
-  syncVoiceUi(); setDlg.showModal();
+  $("fTts").checked = !!S.tts; $("fWeb").checked = !!S.web; syncVoiceUi(); setDlg.showModal();
 }
-
-/* ---------- запуск ---------- */
 (async () => {
   if ("serviceWorker" in navigator) navigator.serviceWorker.getRegistrations().then(regs => regs.forEach(r => r.unregister())).catch(() => {});
   db = await openDB();
@@ -450,8 +395,7 @@ function openSettings() {
     S.base = $("fBase").value.trim() || "https://proxyapi.ru"; S.key = $("fKey").value.trim();
     S.model = $("fModel").value.trim() || "gpt-6.2-sol"; S.bgModel = $("fBgModel").value.trim() || "gpt-6-luna";
     S.city = $("fCity").value.trim() || "Самара"; S.ttsModel = $("fTtsModel").value.trim() || "elevenlabs/eleven-turbo-v2.5";
-    S.voice = $("fVoice").value; S.customVoice = $("fCustomVoice").value.trim();
-    S.tts = $("fTts").checked; S.web = $("fWeb").checked;
+    S.voice = $("fVoice").value; S.customVoice = $("fCustomVoice").value.trim(); S.tts = $("fTts").checked; S.web = $("fWeb").checked;
     saveS(); setDlg.close(); addSysBubble("Настройки сохранены ✅");
   };
   addSysBubble("Ая на связи. Нажми 🎤 и говори — я всё помню.");

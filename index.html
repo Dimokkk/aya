@@ -172,14 +172,14 @@ async function api(path, body) {
   if (!r.ok) throw new Error(`API ${r.status}: ${(await r.text()).slice(0, 200)}`);
   return r.json();
 }
-const chat = (messages, o = {}) => api("/chat/completions", { model: S.model, messages, temperature: 0.7, max_tokens: 600, ...o })
+const chat = (messages, o = {}) => api("/chat/completions", { model: S.model, messages, temperature: 0.7, max_tokens: 450, ...o })
   .then(d => (d.choices?.at(0)?.message?.content || "").trim());
 const embed = async (texts) => (await api("/embeddings", { model: "text-embedding-3-small", input: texts })).data.map(d => d.embedding);
 
-/* ---------- векторный поиск по прошлым разговорам ---------- */
+/* ---------- векторный поиск по прошлым разговорам (оптимизировано: k=3) ---------- */
 const norm = (v) => { const n = Math.hypot(...v) || 1; return v.map(x => x / n); };
 const cos = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
-async function recall(query, k = 6, minSim = 0.3) {
+async function recall(query, k = 3, minSim = 0.45) {
   const mems = await getAll("memories");
   if (!mems.length) return [];
   const [q] = (await embed([query])).map(norm);
@@ -217,7 +217,7 @@ async function extractFacts(userText, reply) {
     "важные события, планы, близкие люди). Только то, что стоит помнить долго.\n" +
     `Реплика пользователя: «${userText.slice(0, 800)}»\nОтвет ассистента: «${reply.slice(0, 400)}»\n` +
     "Верни ТОЛЬКО JSON-массив коротких строк на русском. Если фактов нет — []."
-  }], { model: S.bgModel || S.model, temperature: 0, max_tokens: 300 });
+  }], { model: S.bgModel || S.model, temperature: 0, max_tokens: 250 });
   return parseArr(raw).map(x => String(x).trim()).filter(Boolean).slice(0, 6);
 }
 
@@ -225,10 +225,10 @@ async function extractFacts(userText, reply) {
 const addMessage = (role, text) => put("messages", { ts: Date.now(), role, text });
 async function maybeSummarize() {
   const all = (await getAll("messages")).sort((a, b) => a.id - b.id);
-  if (all.length < 26) return;
+  if (all.length < 22) return;
   const lastId = all[all.length - 1].id;
   const until = (await metaGet("summarizedUntil")) || 0;
-  const cutoff = lastId - 12;
+  const cutoff = lastId - 8;
   if (cutoff - until < 8) return;
   const dropped = all.filter(m => m.id > until && m.id <= cutoff);
   const old = (await metaGet("summary")) || "(пока пусто)";
@@ -237,18 +237,17 @@ async function maybeSummarize() {
     "Ты ведёшь сводку давних разговоров с пользователем.\n\n" +
     `Текущая сводка:\n${old}\n\nНовые сообщения:\n${convo}\n\n` +
     "Обнови сводку: сохрани всё важное (имена, факты, договорённости, темы), убери мелочи. До 200 слов, только текст."
-  }], { model: S.bgModel || S.model, temperature: 0.2, max_tokens: 400 });
+  }], { model: S.bgModel || S.model, temperature: 0.2, max_tokens: 350 });
   await metaSet("summary", s);
   await metaSet("summarizedUntil", cutoff);
 }
-/* ---------- системный промпт ---------- */
+/* ---------- системный промпт (статичный для кэширования токенов) ---------- */
 const fmt = (ts) => new Date(ts).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
 function buildSystem(facts, summary, memories) {
   const p = [
     "Ты — Ая, девушка, личный голосовой ассистент пользователя. Всегда говори о себе строго в женском роде (например: «поняла», «нашла», «запомнила», «рада помочь»). Вы ведёте давний диалог, и ты постоянно его помнишь.",
     "Отвечай по-русски, тепло и по делу, 1–4 коротких предложения: текст произносится вслух. Без markdown, списков и эмодзи.",
     "ВАЖНОЕ ПРАВИЛО: никогда не задавай пользователю вопросов в конце ответа и не заканчивай реплики вопросительным знаком. Просто дай законченный ответ и поставь точку.",
-    `Сейчас ${fmt(Date.now())}.`,
   ];
   if (facts.length) p.push("Достоверно известные факты о пользователе:\n- " + facts.join("\n- "));
   if (summary) p.push("Сводка давних разговоров:\n" + summary);
@@ -274,7 +273,7 @@ const addBotBubble = (t) => bubble("bot", t);
 const addSysBubble = (t) => bubble("sys", t);
 const showTyping = () => bubble("bot typing", "…");
 
-/* ---------- главный цикл ---------- */
+/* ---------- главный цикл (с экономией токенов) ---------- */
 let busy = false;
 async function handleUserText(text) {
   const cleanText = String(text || "").trim();
@@ -284,12 +283,17 @@ async function handleUserText(text) {
   const t = showTyping();
   try {
     if (!S.key) throw new Error("Нет API-ключа — открой ⚙️ Настройки и вставь ключ.");
-    const [facts, summary, memories] = await Promise.all([allFacts(), metaGet("summary"), recall(cleanText)]);
-    const recent = (await getAll("messages")).slice(-12).map(m => ({ role: m.role, content: m.text }));
+    const isShort = cleanText.length < 15;
+    const [facts, summary, memories] = await Promise.all([
+      allFacts(),
+      metaGet("summary"),
+      isShort ? Promise.resolve([]) : recall(cleanText)
+    ]);
+    const recent = (await getAll("messages")).slice(-6).map(m => ({ role: m.role, content: m.text }));
     const reply = await chat([
       { role: "system", content: buildSystem(facts, summary, memories) },
       ...recent,
-      { role: "user", content: cleanText },
+      { role: "user", content: `[${fmt(Date.now())}] ${cleanText}` },
     ]);
     t.remove();
     addBotBubble(reply);
@@ -297,10 +301,12 @@ async function handleUserText(text) {
 
     await addMessage("user", cleanText);
     await addMessage("assistant", reply);
-    const doc = `Пользователь: ${cleanText.slice(0, 600)}\nАссистент: ${reply.slice(0, 600)}`;
-    const [vec] = (await embed([doc])).map(norm);
-    await put("memories", { ts: Date.now(), text: doc, vec });
-    extractFacts(cleanText, reply).then(addFacts).catch(() => {});
+    if (!isShort) {
+      const doc = `Пользователь: ${cleanText.slice(0, 600)}\nАссистент: ${reply.slice(0, 600)}`;
+      const [vec] = (await embed([doc])).map(norm);
+      await put("memories", { ts: Date.now(), text: doc, vec });
+      extractFacts(cleanText, reply).then(addFacts).catch(() => {});
+    }
     maybeSummarize().catch(() => {});
   } catch (e) {
     t.remove();

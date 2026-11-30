@@ -53,7 +53,6 @@
     <button id="sendBtn" class="btn">➤</button>
     <button id="micBtn" class="btn">🎤</button>
   </div>
-
   <dialog id="setDlg">
     <h2>Настройки</h2>
     <label>Base URL (ProxyAPI):
@@ -135,19 +134,10 @@ try {
   if (!S.bgModel) { S.bgModel = "gpt-6-luna"; migrated = true; }
   if (!S.city) { S.city = "Самара"; migrated = true; }
   if (typeof S.web !== "boolean") { S.web = true; migrated = true; }
-  if (!S.ttsModel || S.ttsModel === "elevenlabs/eleven-multilingual-v2") {
-    S.ttsModel = "elevenlabs/eleven-turbo-v2.5";
-    migrated = true;
-  }
+  if (!S.ttsModel || S.ttsModel === "elevenlabs/eleven-multilingual-v2") { S.ttsModel = "elevenlabs/eleven-turbo-v2.5"; migrated = true; }
   const validVoices = ["21m00Tcm4TlvDq8ikWAM", "EXAVITQu4vr4xnSDxMaL", "XB0fDUnXU5powFXDhCwa", "MF3mGyEYCl7XYWbV9V6O", "custom"];
-  if (!validVoices.includes(S.voice)) {
-    S.voice = "21m00Tcm4TlvDq8ikWAM";
-    migrated = true;
-  }
-  if (!S.base || S.base === "https://openai.com" || S.base === "https://proxyapi.ru") {
-    S.base = "https://proxyapi.ru";
-    migrated = true;
-  }
+  if (!validVoices.includes(S.voice)) { S.voice = "21m00Tcm4TlvDq8ikWAM"; migrated = true; }
+  if (!S.base || S.base === "https://openai.com" || S.base === "https://proxyapi.ru") { S.base = "https://proxyapi.ru"; migrated = true; }
   if (migrated) saveS();
 } catch {}
 
@@ -172,7 +162,7 @@ const clearStore = (n) => req(store(n, "readwrite").clear());
 const metaGet = async (k) => (await req(store("meta").get(k)))?.value ?? null;
 const metaSet = (k, value) => put("meta", { key: k, value });
 
-/* ---------- бесплатные живые данные (Погода Open-Meteo и Курсы валют, 0 ₽) ---------- */
+/* ---------- бесплатные живые данные (Погода для любого города и Курсы валют, 0 ₽) ---------- */
 const WMO = {
   0: "ясно", 1: "преимущественно ясно", 2: "переменная облачность", 3: "пасмурно",
   45: "туман", 48: "изморозь", 51: "слабая морось", 53: "морось", 55: "сильная морось",
@@ -181,17 +171,18 @@ const WMO = {
 };
 
 async function fetchWeather(queryText) {
-  const m = queryText.match(/погод[а-я]*\s+(?:в|во)\s+([А-ЯЁа-яё\-]{3,25})/i);
-  const rawCity = m ? m.at(1) : (S.city || "Самара");
-  const geoR = await fetch(`https://open-meteo.com{encodeURIComponent(rawCity)}&count=1&language=ru`);
+  const m = queryText.match(/(?:в|во|на)\s+([А-ЯЁа-яёA-Za-z\-\s]{3,30})/i);
+  const queryCity = m ? m.at(1).trim() : (S.city || "Самара");
+  const geoR = await fetch(`https://openstreetmap.org{encodeURIComponent(queryCity)}&format=json&limit=1&accept-language=ru`);
   const geo = await geoR.json();
-  const place = geo.results?.at(0);
+  const place = geo?.at(0);
   if (!place) return null;
-  const wR = await fetch(`https://open-meteo.com{place.latitude}&longitude=${place.longitude}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,weather_code&timezone=auto&forecast_days=2`);
+  const cityName = place.display_name.split(",").at(0);
+  const wR = await fetch(`https://open-meteo.com{place.lat}&longitude=${place.lon}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,weather_code&timezone=auto&forecast_days=2`);
   const w = await wR.json();
   const c = w.current;
   const d = w.daily;
-  return `Актуальная погода (${place.name}): сейчас ${Math.round(c.temperature_2m)}°C (ощущается как ${Math.round(c.apparent_temperature)}°C), ${WMO[c.weather_code] || "без осадков"}, ветер ${Math.round(c.wind_speed_10m)} м/с. Завтра от ${Math.round(d.temperature_2m_min.at(1))}°C до ${Math.round(d.temperature_2m_max.at(1))}°C, ${WMO[d.weather_code.at(1)] || ""}.`;
+  return `Актуальная погода (${cityName}): сейчас ${Math.round(c.temperature_2m)}°C (ощущается как ${Math.round(c.apparent_temperature)}°C), ${WMO[c.weather_code] || "без осадков"}, ветер ${Math.round(c.wind_speed_10m)} м/с. Завтра от ${Math.round(d.temperature_2m_min.at(1))}°C до ${Math.round(d.temperature_2m_max.at(1))}°C, ${WMO[d.weather_code.at(1)] || ""}.`;
 }
 
 async function fetchRates() {
@@ -199,20 +190,14 @@ async function fetchRates() {
   const d = await r.json();
   if (!d?.rates?.RUB) return null;
   const usd = d.rates.RUB;
-  const eur = usd / d.rates.EUR;
-  const cny = usd / d.rates.CNY;
-  return `Актуальные курсы валют к рублю: 1 доллар США = ${usd.toFixed(2)} ₽, 1 евро = ${eur.toFixed(2)} ₽, 1 юань = ${cny.toFixed(2)} ₽.`;
+  return `Актуальные курсы валют к рублю: 1 доллар США = ${usd.toFixed(2)} ₽, 1 евро = ${(usd / d.rates.EUR).toFixed(2)} ₽, 1 юань = ${(usd / d.rates.CNY).toFixed(2)} ₽.`;
 }
 
 async function getLiveContext(text) {
   const t = text.toLowerCase();
   const tasks = [];
-  if (/(погод|температур|дожд|снег|ветер|прогноз|градус)/i.test(t)) {
-    tasks.push(fetchWeather(text).catch(() => null));
-  }
-  if (/(курс|доллар|евро|юан|валют)/i.test(t)) {
-    tasks.push(fetchRates().catch(() => null));
-  }
+  if (/(погод|температур|дожд|снег|ветер|прогноз|градус)/i.test(t)) tasks.push(fetchWeather(text).catch(() => null));
+  if (/(курс|доллар|евро|юан|валют)/i.test(t)) tasks.push(fetchRates().catch(() => null));
   if (!tasks.length) return "";
   const res = (await Promise.all(tasks)).filter(Boolean);
   return res.length ? ("\n[Свежие данные из сети:\n" + res.join("\n") + "]") : "";
@@ -302,7 +287,7 @@ const fmt = (ts) => new Date(ts).toLocaleString("ru-RU", { day: "2-digit", month
 function buildSystem(facts, summary, memories) {
   const p = [
     "Ты — Ая, девушка, личный голосовой ассистент пользователя. Всегда говори о себе строго в женском роде (например: «поняла», «нашла», «запомнила», «рада помочь»). Вы ведёте давний диалог, и ты постоянно его помнишь.",
-    `Пользователь живёт в городе ${S.city || "Самара"}.`,
+    `Город пользователя по умолчанию: ${S.city || "Самара"}.`,
     "Отвечай по-русски, тепло и по делу, 1–4 коротких предложения: текст произносится вслух. Без markdown, списков, ссылок и эмодзи.",
     "ВАЖНОЕ ПРАВИЛО: никогда не задавай пользователю вопросов в конце ответа и не заканчивай реплики вопросительным знаком. Просто дай законченный ответ и поставь точку.",
   ];
@@ -329,7 +314,7 @@ const addBotBubble = (t) => bubble("bot", t);
 const addSysBubble = (t) => bubble("sys", t);
 const showTyping = () => bubble("bot typing", "…");
 
-/* ---------- главный цикл (с погодой, курсами и умным веб-поиском) ---------- */
+/* ---------- главный цикл ---------- */
 let busy = false;
 async function handleUserText(text) {
   const cleanText = String(text || "").trim();
@@ -341,35 +326,23 @@ async function handleUserText(text) {
     if (!S.key) throw new Error("Нет API-ключа — открой ⚙️ Настройки и вставь ключ.");
     const isShort = cleanText.length < 15;
     const [facts, summary, memories, liveData] = await Promise.all([
-      allFacts(),
-      metaGet("summary"),
-      isShort ? Promise.resolve([]) : recall(cleanText),
-      getLiveContext(cleanText)
+      allFacts(), metaGet("summary"), isShort ? Promise.resolve([]) : recall(cleanText), getLiveContext(cleanText)
     ]);
     const recent = (await getAll("messages")).slice(-6).map(m => ({ role: m.role, content: m.text }));
     const needWeb = S.web && !liveData && /(найди|погугли|поищи|в интернете|новости|что нового|кто выиграл|счёт матча|сколько стоит|актуальн|последн[иея]+ событ|вышел ли)/i.test(cleanText);
-
     const msgs = [
       { role: "system", content: buildSystem(facts, summary, memories) },
       ...recent,
       { role: "user", content: `[${fmt(Date.now())}] ${cleanText}${liveData}` },
     ];
-
     let reply;
     if (needWeb) {
-      try {
-        reply = await chat(msgs, { tools: [{ type: "web_search" }] });
-      } catch {
-        reply = await chat(msgs);
-      }
-    } else {
-      reply = await chat(msgs);
-    }
+      try { reply = await chat(msgs, { tools: [{ type: "web_search" }] }); } catch { reply = await chat(msgs); }
+    } else { reply = await chat(msgs); }
 
     t.remove();
     addBotBubble(reply);
     speak(reply);
-
     await addMessage("user", cleanText);
     await addMessage("assistant", reply);
     if (!isShort) {
@@ -379,53 +352,32 @@ async function handleUserText(text) {
       extractFacts(cleanText, reply).then(addFacts).catch(() => {});
     }
     maybeSummarize().catch(() => {});
-  } catch (e) {
-    t.remove();
-    addSysBubble("⚠️ " + e.message);
-  } finally {
-    busy = false;
-  }
+  } catch (e) { t.remove(); addSysBubble("⚠️ " + e.message); } finally { busy = false; }
 }
 
-/* ---------- голосовой ввод ---------- */
+/* ---------- голосовой ввод и озвучка ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false, finalBuf = "", interimEl = null;
 function toggleMic() {
   unlockAudio();
   if (listening) { rec.stop(); return; }
-  if (!SR) { addSysBubble("⚠️ Голосовой ввод не поддерживается этим браузером — печатай текстом."); return; }
-  finalBuf = "";
-  rec = new SR();
-  rec.lang = "ru-RU";
-  rec.interimResults = true;
-  rec.continuous = false;
+  if (!SR) { addSysBubble("⚠️ Голосовой ввод не поддерживается — печатай текстом."); return; }
+  finalBuf = ""; rec = new SR(); rec.lang = "ru-RU"; rec.interimResults = true; rec.continuous = false;
   rec.onresult = (e) => {
     let interim = "";
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const r = e.results[i];
       const alt = r && r.item ? r.item(0) : (r && r);
       const chunk = (alt && typeof alt.transcript === "string") ? alt.transcript : "";
-      if (r.isFinal) finalBuf += chunk + " ";
-      else interim += chunk;
+      if (r.isFinal) finalBuf += chunk + " "; else interim += chunk;
     }
     const preview = (finalBuf + interim).trim();
-    if (preview) {
-      if (interimEl) interimEl.remove();
-      interimEl = addSysBubble("🎙 " + preview);
-    }
+    if (preview) { if (interimEl) interimEl.remove(); interimEl = addSysBubble("🎙 " + preview); }
   };
   rec.onerror = (e) => { if (e.error !== "aborted") addSysBubble("🎙 Ошибка микрофона: " + e.error); };
-  rec.onend = () => {
-    listening = false;
-    micBtn.classList.remove("on");
-    if (interimEl) { interimEl.remove(); interimEl = null; }
-    const t = finalBuf.trim();
-    if (t) handleUserText(t);
-  };
+  rec.onend = () => { listening = false; micBtn.classList.remove("on"); if (interimEl) { interimEl.remove(); interimEl = null; } const t = finalBuf.trim(); if (t) handleUserText(t); };
   try { rec.start(); listening = true; micBtn.classList.add("on"); } catch {}
 }
-
-/* ---------- живая озвучка через ProxyAPI ---------- */
 const player = new Audio();
 let audioUnlocked = false;
 function unlockAudio() {
@@ -446,22 +398,15 @@ async function speak(text, overrideCfg = null) {
     const r = await fetch(speechUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + S.key },
-      body: JSON.stringify({
-        model: ttsModel,
-        voice: voiceId,
-        input: clean
-      }),
+      body: JSON.stringify({ model: ttsModel, voice: voiceId, input: clean }),
     });
     if (!r.ok) throw new Error("TTS " + r.status + ": " + (await r.text()).slice(0, 160));
-    const blob = await r.blob();
-    player.src = URL.createObjectURL(blob);
+    player.src = URL.createObjectURL(await r.blob());
     await player.play();
-  } catch (e) {
-    addSysBubble("🔇 Ошибка озвучки: " + e.message);
-  }
+  } catch (e) { addSysBubble("🔇 Ошибка озвучки: " + e.message); }
 }
 
-/* ---------- память: просмотр, экспорт, сброс ---------- */
+/* ---------- память и настройки ---------- */
 async function showMemory() {
   const [facts, msgs, mems, summary] = await Promise.all([allFacts(), getAll("messages"), getAll("memories"), metaGet("summary")]);
   let out = `сообщений: ${msgs.length}, фактов: ${facts.length}, эпизодов: ${mems.length}\n`;
@@ -480,73 +425,37 @@ async function exportMemory() {
 async function wipe() {
   if (!confirm("Удалить ВСЮ память безвозвратно?")) return;
   for (const s of ["messages", "facts", "memories"]) await clearStore(s);
-  await metaSet("summary", "");
-  await metaSet("summarizedUntil", 0);
-  chatEl.innerHTML = "";
-  addSysBubble("Память очищена.");
+  await metaSet("summary", ""); await metaSet("summarizedUntil", 0);
+  chatEl.innerHTML = ""; addSysBubble("Память очищена.");
 }
-
-/* ---------- настройки ---------- */
-function syncVoiceUi() {
-  $("customVoiceWrap").style.display = $("fVoice").value === "custom" ? "block" : "none";
-}
+function syncVoiceUi() { $("customVoiceWrap").style.display = $("fVoice").value === "custom" ? "block" : "none"; }
 function openSettings() {
-  $("fBase").value = S.base;
-  $("fKey").value = S.key;
-  $("fModel").value = S.model;
-  $("fBgModel").value = S.bgModel || "gpt-6-luna";
-  $("fCity").value = S.city || "Самара";
+  $("fBase").value = S.base; $("fKey").value = S.key; $("fModel").value = S.model;
+  $("fBgModel").value = S.bgModel || "gpt-6-luna"; $("fCity").value = S.city || "Самара";
   $("fTtsModel").value = S.ttsModel || "elevenlabs/eleven-turbo-v2.5";
-  $("fVoice").value = S.voice || "21m00Tcm4TlvDq8ikWAM";
-  $("fCustomVoice").value = S.customVoice || "";
-  $("fTts").checked = !!S.tts;
-  $("fWeb").checked = !!S.web;
-  syncVoiceUi();
-  setDlg.showModal();
+  $("fVoice").value = S.voice || "21m00Tcm4TlvDq8ikWAM"; $("fCustomVoice").value = S.customVoice || "";
+  $("fTts").checked = !!S.tts; $("fWeb").checked = !!S.web;
+  syncVoiceUi(); setDlg.showModal();
 }
 
 /* ---------- запуск ---------- */
 (async () => {
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.getRegistrations().then(regs => regs.forEach(r => r.unregister())).catch(() => {});
-  }
-
+  if ("serviceWorker" in navigator) navigator.serviceWorker.getRegistrations().then(regs => regs.forEach(r => r.unregister())).catch(() => {});
   db = await openDB();
   $("sendBtn").onclick = () => { unlockAudio(); const t = txt.value.trim(); if (!t) return; txt.value = ""; handleUserText(t); };
   txt.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("sendBtn").onclick(); } });
-  micBtn.onclick = toggleMic;
-  $("setBtn").onclick = openSettings;
-  $("fVoice").onchange = syncVoiceUi;
-  $("memBtn").onclick = showMemory;
-  $("expBtn").onclick = exportMemory;
-  $("wipeBtn").onclick = wipe;
-  $("closeSet").onclick = () => setDlg.close();
-  $("closeMem").onclick = () => memDlg.close();
-
-  $("testVoiceBtn").onclick = () => {
-    unlockAudio();
-    speak("Привет, Дмитрий! Я Ая, проверяю живой голос.", {
-      ttsModel: $("fTtsModel").value.trim(),
-      voice: $("fVoice").value,
-      customVoice: $("fCustomVoice").value.trim()
-    });
-  };
-
+  micBtn.onclick = toggleMic; $("setBtn").onclick = openSettings; $("fVoice").onchange = syncVoiceUi;
+  $("memBtn").onclick = showMemory; $("expBtn").onclick = exportMemory; $("wipeBtn").onclick = wipe;
+  $("closeSet").onclick = () => setDlg.close(); $("closeMem").onclick = () => memDlg.close();
+  $("testVoiceBtn").onclick = () => { unlockAudio(); speak("Привет, Дмитрий! Я Ая, проверяю живой голос.", { ttsModel: $("fTtsModel").value.trim(), voice: $("fVoice").value, customVoice: $("fCustomVoice").value.trim() }); };
   $("saveSet").onclick = () => {
     unlockAudio();
-    S.base = $("fBase").value.trim() || "https://proxyapi.ru";
-    S.key = $("fKey").value.trim();
-    S.model = $("fModel").value.trim() || "gpt-6.2-sol";
-    S.bgModel = $("fBgModel").value.trim() || "gpt-6-luna";
-    S.city = $("fCity").value.trim() || "Самара";
-    S.ttsModel = $("fTtsModel").value.trim() || "elevenlabs/eleven-turbo-v2.5";
-    S.voice = $("fVoice").value;
-    S.customVoice = $("fCustomVoice").value.trim();
-    S.tts = $("fTts").checked;
-    S.web = $("fWeb").checked;
-    saveS();
-    setDlg.close();
-    addSysBubble("Настройки сохранены ✅");
+    S.base = $("fBase").value.trim() || "https://proxyapi.ru"; S.key = $("fKey").value.trim();
+    S.model = $("fModel").value.trim() || "gpt-6.2-sol"; S.bgModel = $("fBgModel").value.trim() || "gpt-6-luna";
+    S.city = $("fCity").value.trim() || "Самара"; S.ttsModel = $("fTtsModel").value.trim() || "elevenlabs/eleven-turbo-v2.5";
+    S.voice = $("fVoice").value; S.customVoice = $("fCustomVoice").value.trim();
+    S.tts = $("fTts").checked; S.web = $("fWeb").checked;
+    saveS(); setDlg.close(); addSysBubble("Настройки сохранены ✅");
   };
   addSysBubble("Ая на связи. Нажми 🎤 и говори — я всё помню.");
   if (!S.key) openSettings();

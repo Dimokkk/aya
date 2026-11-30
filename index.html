@@ -175,10 +175,10 @@ async function getLiveContext(text) {
   const t = text.toLowerCase();
   const tasks = [];
   if (/(погод|температур|дожд|снег|ветер|прогноз|градус)/i.test(t)) {
-    tasks.push(fetchWeather(text).catch((e) => { addSysBubble("🌤 Погода: " + e.message); return null; }));
+    tasks.push(fetchWeather(text).catch(() => null));
   }
   if (/(курс|доллар|евро|юан|валют)/i.test(t)) {
-    tasks.push(fetchRates().catch((e) => { addSysBubble("💱 Курсы: " + e.message); return null; }));
+    tasks.push(fetchRates().catch(() => null));
   }
   if (!tasks.length) return "";
   const res = (await Promise.all(tasks)).filter(Boolean);
@@ -208,7 +208,6 @@ async function chatWeb(systemPrompt, recentMsgs, userPrompt) {
     model: S.model,
     input,
     tools: [{ type: "web_search" }],
-    temperature: 0.7,
     max_output_tokens: 500
   });
   if (d.output_text) return d.output_text.trim();

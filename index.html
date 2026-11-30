@@ -182,7 +182,7 @@ const WMO = {
 
 async function fetchWeather(queryText) {
   const m = queryText.match(/погод[а-я]*\s+(?:в|во)\s+([А-ЯЁа-яё\-]{3,25})/i);
-  const rawCity = m ? m[1] : (S.city || "Самара");
+  const rawCity = m ? m.at(1) : (S.city || "Самара");
   const geoR = await fetch(`https://open-meteo.com{encodeURIComponent(rawCity)}&count=1&language=ru`);
   const geo = await geoR.json();
   const place = geo.results?.at(0);
@@ -191,7 +191,7 @@ async function fetchWeather(queryText) {
   const w = await wR.json();
   const c = w.current;
   const d = w.daily;
-  return `Актуальная погода (${place.name}): сейчас ${Math.round(c.temperature_2m)}°C (ощущается как ${Math.round(c.apparent_temperature)}°C), ${WMO[c.weather_code] || "без осадков"}, ветер ${Math.round(c.wind_speed_10m)} м/с. Завтра от ${Math.round(d.temperature_2m_min[1])}°C до ${Math.round(d.temperature_2m_max[1])}°C, ${WMO[d.weather_code[1]] || ""}.`;
+  return `Актуальная погода (${place.name}): сейчас ${Math.round(c.temperature_2m)}°C (ощущается как ${Math.round(c.apparent_temperature)}°C), ${WMO[c.weather_code] || "без осадков"}, ветер ${Math.round(c.wind_speed_10m)} м/с. Завтра от ${Math.round(d.temperature_2m_min.at(1))}°C до ${Math.round(d.temperature_2m_max.at(1))}°C, ${WMO[d.weather_code.at(1)] || ""}.`;
 }
 
 async function fetchRates() {
@@ -403,7 +403,7 @@ function toggleMic() {
     let interim = "";
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const r = e.results[i];
-      const alt = r && r.item ? r.item(0) : (r && r[0]);
+      const alt = r && r.item ? r.item(0) : (r && r);
       const chunk = (alt && typeof alt.transcript === "string") ? alt.transcript : "";
       if (r.isFinal) finalBuf += chunk + " ";
       else interim += chunk;
